@@ -1,0 +1,342 @@
+---
+id: "lesson-2-sagas"
+slug: "sagas"
+title: "Sagas and Compensation"
+description: "Handle distributed transactions that span multiple services with sagas and rollbacks."
+order: 2
+chapterId: "chapter-1-orchestration"
+moduleId: "module-7-workflow"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["sagas", "compensation", "distributed-transactions"]
+difficulty: "advanced"
+---
+
+# Sagas and Compensation
+
+> **PM:** "The loan disbursement went through. But the ledger update failed. Now the borrower has money but no record of the loan."  
+> **Dev:** "That's a distributed transaction failure."  
+> **PM:** "Can we just rollback?"  
+> **Dev:** "Not like a database. We need a saga with compensation steps."
+
+---
+
+## The Distributed Transaction Problem
+
+In a monolith, you'd do this:
+
+```sql
+BEGIN TRANSACTION;
+  UPDATE ledger SET balance = balance - 10000 WHERE account = 'operating';
+  INSERT INTO loans (borrower_id, amount, status) VALUES ('b123', 10000, 'FUNDED');
+  INSERT INTO transfers (from_account, to_account, amount) VALUES ('operating', 'borrower', 10000);
+COMMIT;
+```
+
+**PM:** Simple. If anything fails, it all rolls back.
+
+**Dev:** But we have microservices. The ledger is one service. Loans is another. Banking transfers is a third-party API. There's no global transaction.
+
+---
+
+## Sagas to the Rescue
+
+A saga breaks a transaction into steps, each with a compensating action:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Loan Disbursement Saga                       │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  Step 1: Reserve Funds                                          │
+│  ├─ Action: POST /ledger/reserve                                │
+│  └─ Compensation: POST /ledger/release                          │
+│                                                                 │
+│  Step 2: Create Loan Record                                     │
+│  ├─ Action: POST /loans                                         │
+│  └─ Compensation: DELETE /loans/{id}                            │
+│                                                                 │
+│  Step 3: Initiate Transfer                                      │
+│  ├─ Action: POST /banking/transfer                              │
+│  └─ Compensation: POST /banking/reversal                        │
+│                                                                 │
+│  Step 4: Update Ledger                                          │
+│  ├─ Action: POST /ledger/commit                                 │
+│  └─ Compensation: (none - reservation already released)         │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Saga Execution
+
+```python
+class DisbursementSaga:
+    def __init__(self, loan_id: str, amount: float, borrower_account: str):
+        self.loan_id = loan_id
+        self.amount = amount
+        self.borrower_account = borrower_account
+        self.completed_steps = []
+        self.saga_id = str(uuid4())
+    
+    def execute(self) -> SagaResult:
+        """Execute saga steps in order."""
+        
+        steps = [
+            self.step_reserve_funds,
+            self.step_create_loan_record,
+            self.step_initiate_transfer,
+            self.step_commit_ledger
+        ]
+        
+        for step in steps:
+            try:
+                result = step()
+                self.completed_steps.append({
+                    "step": step.__name__,
+                    "result": result,
+                    "timestamp": datetime.utcnow()
+                })
+            except Exception as e:
+                # Step failed - compensate
+                return self.compensate(e)
+        
+        return SagaResult(
+            status="COMPLETED",
+            saga_id=self.saga_id,
+            steps=self.completed_steps
+        )
+    
+    def compensate(self, original_error: Exception) -> SagaResult:
+        """Run compensation steps in reverse order."""
+        
+        compensation_map = {
+            "step_reserve_funds": self.compensate_release_funds,
+            "step_create_loan_record": self.compensate_delete_loan,
+            "step_initiate_transfer": self.compensate_reverse_transfer,
+            "step_commit_ledger": None  # No compensation needed
+        }
+        
+        compensation_errors = []
+        
+        # Reverse through completed steps
+        for step_record in reversed(self.completed_steps):
+            compensator = compensation_map.get(step_record["step"])
+            if compensator:
+                try:
+                    compensator(step_record["result"])
+                except Exception as e:
+                    compensation_errors.append({
+                        "step": step_record["step"],
+                        "error": str(e)
+                    })
+        
+        return SagaResult(
+            status="COMPENSATED" if not compensation_errors else "COMPENSATION_FAILED",
+            saga_id=self.saga_id,
+            original_error=str(original_error),
+            compensation_errors=compensation_errors,
+            requires_manual_intervention=len(compensation_errors) > 0
+        )
+```
+
+---
+
+## Idempotent Steps
+
+Each saga step must be idempotent:
+
+```python
+def step_initiate_transfer(self) -> dict:
+    """Initiate bank transfer with idempotency."""
+    
+    idempotency_key = f"saga-{self.saga_id}-transfer"
+    
+    response = banking_client.transfer(
+        from_account="meridian_operating",
+        to_account=self.borrower_account,
+        amount=self.amount,
+        reference=f"loan-{self.loan_id}",
+        idempotency_key=idempotency_key
+    )
+    
+    return {
+        "transfer_id": response.transfer_id,
+        "idempotency_key": idempotency_key
+    }
+
+def compensate_reverse_transfer(self, step_result: dict) -> dict:
+    """Reverse bank transfer."""
+    
+    # Use related idempotency key for reversal
+    reversal_key = f"{step_result['idempotency_key']}-reversal"
+    
+    response = banking_client.reverse_transfer(
+        transfer_id=step_result["transfer_id"],
+        reason="Saga compensation",
+        idempotency_key=reversal_key
+    )
+    
+    return {"reversal_id": response.reversal_id}
+```
+
+---
+
+## Saga Status Endpoint
+
+```yaml
+paths:
+  /sagas/{sagaId}:
+    get:
+      operationId: getSagaStatus
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sagaId:
+                    type: string
+                  status:
+                    type: string
+                    enum: [RUNNING, COMPLETED, COMPENSATING, COMPENSATED, COMPENSATION_FAILED]
+                  currentStep:
+                    type: string
+                  completedSteps:
+                    type: array
+                  remainingSteps:
+                    type: array
+                  error:
+                    type: object
+                  manualInterventionRequired:
+                    type: boolean
+```
+
+---
+
+## Saga Patterns
+
+### Choreography vs Orchestration
+
+| Pattern | Description | When to Use |
+|---------|-------------|-------------|
+| **Choreography** | Services react to events | Simple flows, loose coupling |
+| **Orchestration** | Central coordinator | Complex flows, clear visibility |
+
+**PM:** Which should we use?
+
+**Dev:** Orchestration for loan disbursement. It's critical, and we need a single place to see what happened.
+
+### Timeout Handling
+
+```python
+def step_initiate_transfer_with_timeout(self) -> dict:
+    """Transfer with timeout and status check."""
+    
+    # Initiate transfer
+    transfer = banking_client.transfer(...)
+    
+    # Poll for completion (transfers can take time)
+    timeout = datetime.utcnow() + timedelta(minutes=5)
+    while datetime.utcnow() < timeout:
+        status = banking_client.get_transfer_status(transfer.transfer_id)
+        
+        if status.completed:
+            return {"transfer_id": transfer.transfer_id, "status": "COMPLETED"}
+        
+        if status.failed:
+            raise TransferFailedError(status.error)
+        
+        time.sleep(5)
+    
+    # Timeout - transfer is in unknown state
+    raise TransferTimeoutError(
+        transfer_id=transfer.transfer_id,
+        message="Transfer did not complete within 5 minutes"
+    )
+```
+
+---
+
+## Compensation Failures
+
+**PM:** What if compensation fails?
+
+**Dev:** Then we have a problem that requires human intervention.
+
+```python
+def handle_compensation_failure(saga: SagaResult):
+    """Handle failed compensation."""
+    
+    # Log detailed state for debugging
+    logger.error("Saga compensation failed", extra={
+        "saga_id": saga.saga_id,
+        "original_error": saga.original_error,
+        "compensation_errors": saga.compensation_errors,
+        "completed_steps": saga.completed_steps
+    })
+    
+    # Create incident
+    incident = create_incident(
+        severity="HIGH",
+        title=f"Saga compensation failure: {saga.saga_id}",
+        description=f"Manual intervention required to resolve inconsistent state",
+        context=saga.to_dict()
+    )
+    
+    # Alert operations
+    alert_ops_team(incident)
+    
+    # Store for manual resolution
+    store_pending_resolution(saga)
+```
+
+---
+
+## Agent Recovery Rules
+
+| Saga Status | Agent Action |
+|-------------|--------------|
+| COMPLETED | Proceed, transaction successful |
+| COMPENSATED | Transaction rolled back, safe to retry |
+| COMPENSATING | Wait, poll for completion |
+| COMPENSATION_FAILED | Do NOT retry, escalate to human |
+| RUNNING | Poll for status |
+
+---
+
+## Operator Notes
+
+> **Debugging sagas:**
+> - Check step-by-step execution log
+> - Verify idempotency keys match
+> - Review compensation order
+> - Dashboard: Grafana → Saga Orchestrator → Success Rate
+
+**Common traps:**
+- Non-idempotent steps → duplicate actions
+- Missing compensation for a step → inconsistent state
+- Timeout too short → premature failure
+- Not persisting saga state → lost on crash
+
+---
+
+## Tests to Add
+
+- [ ] Saga completes successfully with all steps
+- [ ] Saga compensates correctly on step 3 failure
+- [ ] Compensation runs in reverse order
+- [ ] Idempotent retry of partial saga
+- [ ] Compensation failure triggers incident
+
+---
+
+**PM:** This seems complex.
+
+**Dev:** It is. Distributed transactions are hard. But sagas give us visibility and recoverability. Without them, we'd be debugging mystery states at 3 AM.
+
+**PM:** Let's not do that.
+
+**Dev:** Agreed.

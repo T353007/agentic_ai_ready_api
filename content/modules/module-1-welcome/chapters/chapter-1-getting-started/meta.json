@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-getting-started",
+  "slug": "getting-started",
+  "title": "Getting Started",
+  "description": "Introduction to agent-ready APIs and how to use this course.",
+  "order": 1,
+  "moduleId": "module-1-welcome"
+}

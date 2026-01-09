@@ -1,0 +1,15 @@
+{
+  "id": "module-6-risk",
+  "slug": "risk",
+  "title": "Risk & Decisions",
+  "description": "Build risk scoring, capacity analysis, and decision engines.",
+  "order": 6,
+  "estimatedHours": 0.6,
+  "prerequisites": ["module-5-fraud"],
+  "learningObjectives": [
+    "Engineer features for credit risk models",
+    "Calculate borrower capacity and shape offers",
+    "Build deterministic decision engines",
+    "Provide explainable decisions for audits"
+  ]
+}

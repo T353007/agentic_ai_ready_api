@@ -1,0 +1,471 @@
+---
+id: "lesson-3-orchestrator"
+slug: "fraud-orchestrator"
+title: "The Fraud Scoring Orchestrator"
+description: "Combine multiple fraud signals into a single, actionable score."
+order: 3
+chapterId: "chapter-1-detection"
+moduleId: "module-5-fraud"
+prerequisites: []
+estimatedMinutes: 13
+tags: ["orchestrator", "fraud", "scoring", "aggregation"]
+difficulty: "advanced"
+---
+
+# The Fraud Scoring Orchestrator
+
+> **PM:** "Marketing wants one number. 'What's the fraud risk?'"  
+> **Dev:** "We have 47 signals."  
+> **PM:** "Can we add them up?"  
+> **Dev:** "That's... not how statistics works. But we can build an orchestrator to combine them intelligently."
+
+---
+
+## The Problem with Multiple Signals
+
+Each fraud check returns its own score:
+
+| Signal | Value | Scale |
+|--------|-------|-------|
+| Device fingerprint | 0.3 | 0-1 |
+| IP reputation | 72 | 0-100 |
+| Velocity check | "HIGH" | LOW/MEDIUM/HIGH |
+| Behavioral analysis | -2.1 | -5 to +5 |
+
+**PM:** These don't even use the same scale.
+
+**Dev:** Exactly. We need normalization, weighting, and aggregation.
+
+---
+
+## Orchestrator Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                   Fraud Scoring Orchestrator                    │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Signal Collection                     │   │
+│  │  • Device fingerprint  • IP reputation  • Velocity       │   │
+│  │  • Behavioral          • Document       • Network        │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                             │                                   │
+│                             ▼                                   │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Normalization                         │   │
+│  │  • Scale to 0-1                                          │   │
+│  │  • Handle missing signals                                │   │
+│  │  • Apply temporal decay                                  │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                             │                                   │
+│                             ▼                                   │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Aggregation                           │   │
+│  │  • Weighted sum                                          │   │
+│  │  • ML model                                              │   │
+│  │  • Business rules override                               │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                             │                                   │
+│                             ▼                                   │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Decision Engine                       │   │
+│  │  • AUTO_APPROVE / AUTO_DECLINE / MANUAL_REVIEW           │   │
+│  │  • Reasoning trail                                       │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Signal Normalization
+
+```python
+def normalize_signal(signal: FraudSignal) -> NormalizedSignal:
+    """Normalize all signals to 0-1 scale."""
+    
+    normalizers = {
+        "device_risk": lambda v: v,  # Already 0-1
+        "ip_reputation": lambda v: v / 100,  # Scale 0-100 → 0-1
+        "velocity": lambda v: {"LOW": 0.2, "MEDIUM": 0.5, "HIGH": 0.9}[v],
+        "behavioral": lambda v: (v + 5) / 10,  # Scale -5 to +5 → 0-1
+    }
+    
+    normalizer = normalizers.get(signal.type)
+    if not normalizer:
+        raise ValueError(f"Unknown signal type: {signal.type}")
+    
+    return NormalizedSignal(
+        type=signal.type,
+        value=normalizer(signal.value),
+        confidence=signal.confidence,
+        timestamp=signal.timestamp
+    )
+```
+
+---
+
+## Weighted Aggregation
+
+```python
+def calculate_fraud_score(signals: List[NormalizedSignal]) -> FraudScore:
+    """Combine signals using weighted average."""
+    
+    weights = {
+        "device_risk": 0.25,
+        "ip_reputation": 0.15,
+        "velocity": 0.20,
+        "behavioral": 0.15,
+        "document_fraud": 0.15,
+        "network_analysis": 0.10
+    }
+    
+    # Handle missing signals
+    present_weights = {s.type: weights[s.type] for s in signals}
+    weight_sum = sum(present_weights.values())
+    
+    if weight_sum < 0.5:
+        # Too many missing signals
+        return FraudScore(
+            score=None,
+            status="INSUFFICIENT_DATA",
+            missingSignals=[t for t in weights if t not in present_weights]
+        )
+    
+    # Normalize weights to sum to 1
+    normalized_weights = {t: w / weight_sum for t, w in present_weights.items()}
+    
+    # Calculate weighted score
+    score = sum(
+        s.value * normalized_weights[s.type] * s.confidence
+        for s in signals
+    )
+    
+    return FraudScore(
+        score=round(score, 3),
+        status="COMPLETE",
+        signals=[{
+            "type": s.type,
+            "value": s.value,
+            "weight": normalized_weights[s.type],
+            "contribution": s.value * normalized_weights[s.type]
+        } for s in signals]
+    )
+```
+
+---
+
+## Decision Rules
+
+```python
+def make_fraud_decision(score: FraudScore, context: dict) -> FraudDecision:
+    """Determine action based on score and context."""
+    
+    # Insufficient data
+    if score.status == "INSUFFICIENT_DATA":
+        return FraudDecision(
+            decision="MANUAL_REVIEW",
+            reason="Insufficient fraud signals available",
+            requiredActions=["COLLECT_ADDITIONAL_SIGNALS"]
+        )
+    
+    # Hard rules (override score)
+    hard_rules = check_hard_rules(context)
+    if hard_rules.triggered:
+        return FraudDecision(
+            decision="AUTO_DECLINE" if hard_rules.block else "MANUAL_REVIEW",
+            reason=hard_rules.reason,
+            ruleTriggered=hard_rules.rule_name
+        )
+    
+    # Score-based decision
+    if score.score < 0.30:
+        return FraudDecision(
+            decision="AUTO_APPROVE",
+            reason="Low fraud risk",
+            score=score.score
+        )
+    elif score.score < 0.65:
+        return FraudDecision(
+            decision="MANUAL_REVIEW",
+            reason="Moderate fraud risk requires review",
+            score=score.score,
+            topContributors=get_top_contributors(score.signals, 3)
+        )
+    else:
+        return FraudDecision(
+            decision="AUTO_DECLINE",
+            reason="High fraud risk",
+            score=score.score,
+            topContributors=get_top_contributors(score.signals, 3)
+        )
+
+def check_hard_rules(context: dict) -> HardRuleResult:
+    """Check rules that override score-based decisions."""
+    
+    rules = [
+        # Velocity rules
+        lambda c: (c.get('applications_24h', 0) > 5, 
+                   "VELOCITY_BLOCK", "More than 5 applications in 24 hours"),
+        
+        # Device rules
+        lambda c: (c.get('device_seen_on_frauds', 0) > 0,
+                   "DEVICE_FRAUD_HISTORY", "Device associated with previous fraud"),
+        
+        # Network rules
+        lambda c: (c.get('ip_on_blocklist', False),
+                   "IP_BLOCKLIST", "IP address on fraud blocklist")
+    ]
+    
+    for rule in rules:
+        triggered, name, reason = rule(context)
+        if triggered:
+            return HardRuleResult(triggered=True, rule_name=name, reason=reason, block=True)
+    
+    return HardRuleResult(triggered=False)
+```
+
+---
+
+## Orchestrator API
+
+```yaml
+paths:
+  /fraud/score:
+    post:
+      operationId: calculateFraudScore
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId]
+              properties:
+                applicationId:
+                  type: string
+                signals:
+                  type: object
+                  description: Pre-collected signals (optional)
+                options:
+                  type: object
+                  properties:
+                    collectMissing:
+                      type: boolean
+                      default: true
+                    timeout:
+                      type: integer
+                      default: 30
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requestId:
+                    type: string
+                  score:
+                    type: number
+                    minimum: 0
+                    maximum: 1
+                  decision:
+                    type: string
+                    enum: [AUTO_APPROVE, AUTO_DECLINE, MANUAL_REVIEW]
+                  signals:
+                    type: array
+                    items:
+                      type: object
+                  reasoning:
+                    type: string
+                  hardRulesTriggered:
+                    type: array
+```
+
+---
+
+## Explanation Trail
+
+**PM:** Regulators want to know why we declined.
+
+**Dev:** We provide a complete explanation.
+
+```json
+{
+  "applicationId": "app_123",
+  "score": 0.72,
+  "decision": "AUTO_DECLINE",
+  "reasoning": "Application declined due to high fraud risk score (0.72)",
+  "explanation": {
+    "topContributors": [
+      {
+        "signal": "velocity",
+        "value": 0.9,
+        "weight": 0.20,
+        "contribution": 0.18,
+        "reason": "5 applications from same device in 24 hours"
+      },
+      {
+        "signal": "device_risk",
+        "value": 0.8,
+        "weight": 0.25,
+        "contribution": 0.20,
+        "reason": "Device fingerprint matches known fraud pattern"
+      }
+    ],
+    "hardRulesChecked": 3,
+    "hardRulesTriggered": 0
+  }
+}
+```
+
+---
+
+## Agent Recovery Rules
+
+| Decision | Agent Action |
+|----------|--------------|
+| AUTO_APPROVE | Proceed to next step |
+| AUTO_DECLINE | Log reason, terminate |
+| MANUAL_REVIEW | Queue for review, poll status |
+| INSUFFICIENT_DATA | Collect more signals, retry |
+| ERROR | Check signal providers, retry after 60s |
+
+---
+
+## Operator Notes
+
+> **Debugging fraud decisions:**
+> - Review individual signal values
+> - Check weight configuration
+> - Verify hard rules haven't drifted
+> - Dashboard: Grafana → Fraud Orchestrator → Decision Distribution
+
+**Common traps:**
+- Signals timing out → score based on partial data
+- Weight sum misconfiguration → inconsistent scores
+- Hard rules too aggressive → legitimate users declined
+
+---
+
+## Tests to Add
+
+- [ ] Score correctly handles missing signals
+- [ ] Weights normalize when signals are missing
+- [ ] Hard rules override score-based decisions
+- [ ] Explanation includes all contributing factors
+- [ ] Concurrent requests return consistent scores
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: How do we choose weights for different fraud signals?**
+
+**A:** Start with equal weights, then tune based on:
+- Historical fraud patterns (which signals caught real fraud)
+- False positive rates (signals that flag too many legitimate users)
+- Data quality (signals with unreliable data get lower weights)
+
+Use A/B testing to validate weight changes.
+
+**Q: What if a signal provider is down?**
+
+**A:** Return `INSUFFICIENT_DATA` status. Don't score with partial data—it leads to inconsistent decisions. Agents should retry after a delay or escalate to manual review.
+
+**Q: How do we handle false positives?**
+
+**A:** Track them. If a signal consistently flags legitimate users, reduce its weight or add exceptions. Maintain a feedback loop: when manual review overturns a decline, use that to tune weights.
+
+**Q: Can agents override fraud decisions?**
+
+**A:** No. Fraud decisions are final for security reasons. If an agent thinks a decline is wrong, it should escalate to human review. Never allow agents to bypass fraud checks.
+
+**Q: How do we test fraud scoring?**
+
+**A:** Use historical data:
+- Known fraud cases (should score high)
+- Known legitimate cases (should score low)
+- Edge cases (should handle gracefully)
+
+Track precision, recall, and false positive rates.
+
+---
+
+## Lab: Build a Fraud Score Aggregator
+
+**Objective:** Implement a fraud scoring orchestrator that combines multiple signals.
+
+**Requirements:**
+1. Accept multiple fraud signals (device, IP, velocity, behavioral)
+2. Normalize all signals to 0-1 scale
+3. Apply configurable weights
+4. Handle missing signals gracefully
+5. Return score, decision, and explanation
+
+**Implementation:**
+```python
+def calculate_fraud_score(signals: dict, weights: dict) -> FraudScore:
+    # Normalize signals
+    normalized = {}
+    for signal_name, value in signals.items():
+        normalized[signal_name] = normalize_signal(signal_name, value)
+    
+    # Check for missing critical signals
+    critical = ['device_risk', 'ip_reputation']
+    missing = [s for s in critical if s not in normalized]
+    if missing:
+        return FraudScore(
+            status='INSUFFICIENT_DATA',
+            missing_signals=missing
+        )
+    
+    # Calculate weighted score
+    total_weight = sum(weights.get(s, 0) for s in normalized)
+    if total_weight < 0.5:
+        return FraudScore(status='INSUFFICIENT_DATA')
+    
+    score = sum(
+        normalized[s] * weights.get(s, 0) / total_weight
+        for s in normalized
+    )
+    
+    # Make decision
+    decision = 'AUTO_DECLINE' if score > 0.7 else \
+               'MANUAL_REVIEW' if score > 0.4 else \
+               'AUTO_APPROVE'
+    
+    return FraudScore(
+        status='COMPLETE',
+        score=round(score, 3),
+        decision=decision,
+        explanation=build_explanation(normalized, weights, score)
+    )
+```
+
+**Test Cases:**
+- [ ] All signals present → calculates score correctly
+- [ ] Missing non-critical signal → uses available signals
+- [ ] Missing critical signal → returns INSUFFICIENT_DATA
+- [ ] High score (> 0.7) → AUTO_DECLINE
+- [ ] Medium score (0.4-0.7) → MANUAL_REVIEW
+- [ ] Low score (< 0.4) → AUTO_APPROVE
+- [ ] Explanation includes top contributors
+
+**Success Criteria:**
+- [ ] Handles missing signals gracefully
+- [ ] Weights normalize correctly
+- [ ] Decisions match thresholds
+- [ ] Explanation is clear and actionable
+
+---
+
+**PM:** So the agent gets one number plus an explanation?
+
+**Dev:** Yes. Score, decision, and the exact reasoning. No black box.
+
+**PM:** That's going to make compliance happy.
+
+**Dev:** It's going to make debugging happy too. Nothing worse than "declined for fraud reasons" with no details.

@@ -1,0 +1,473 @@
+---
+id: "lesson-3-events"
+slug: "events"
+title: "Events and Webhooks"
+description: "Build event-driven integrations that agents can subscribe to and act on."
+order: 3
+chapterId: "chapter-1-orchestration"
+moduleId: "module-7-workflow"
+prerequisites: []
+estimatedMinutes: 11
+tags: ["events", "webhooks", "async", "subscriptions"]
+difficulty: "intermediate"
+---
+
+# Events and Webhooks
+
+> **PM:** "The agent keeps polling our status endpoint every 2 seconds."  
+> **Dev:** "43,200 requests per day per loan. For status that changes maybe twice."  
+> **PM:** "Can we just tell them when something changes?"  
+> **Dev:** "Yes. That's what webhooks are for."
+
+---
+
+## Polling vs Webhooks
+
+| Approach | Pros | Cons |
+|----------|------|------|
+| **Polling** | Simple, agent-controlled | Wasteful, delayed |
+| **Webhooks** | Real-time, efficient | Complex, delivery guarantees |
+
+```
+Polling:
+Agent: "Is it done yet?" → Server: "No"
+Agent: "Is it done yet?" → Server: "No"
+Agent: "Is it done yet?" → Server: "No"
+Agent: "Is it done yet?" → Server: "Yes!"
+
+Webhooks:
+Agent: "Tell me when it's done" → Server: "OK"
+[time passes]
+Server: "It's done!" → Agent: "Thanks!"
+```
+
+---
+
+## Webhook Event Format
+
+```json
+{
+  "id": "evt_abc123",
+  "type": "loan.status.changed",
+  "created": "2024-01-15T10:30:00Z",
+  "data": {
+    "loanId": "loan_xyz789",
+    "previousStatus": "UNDER_REVIEW",
+    "newStatus": "APPROVED",
+    "changedBy": "underwriter_001",
+    "timestamp": "2024-01-15T10:29:55Z"
+  },
+  "metadata": {
+    "correlationId": "req_abc123",
+    "version": "2024-01-01"
+  }
+}
+```
+
+### Event Types
+
+```yaml
+event_types:
+  # Application lifecycle
+  - application.created
+  - application.submitted
+  - application.status.changed
+  
+  # Document events
+  - document.uploaded
+  - document.processed
+  - document.verification.completed
+  
+  # Underwriting events
+  - underwriting.started
+  - underwriting.decision.made
+  - underwriting.escalated
+  
+  # Loan events
+  - loan.created
+  - loan.status.changed
+  - loan.disbursement.initiated
+  - loan.disbursement.completed
+  - loan.payment.received
+  - loan.payment.missed
+```
+
+---
+
+## Webhook Registration
+
+```yaml
+paths:
+  /webhooks:
+    post:
+      operationId: createWebhook
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, events]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                events:
+                  type: array
+                  items:
+                    type: string
+                secret:
+                  type: string
+                  description: Shared secret for signature verification
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhookId:
+                    type: string
+                  url:
+                    type: string
+                  events:
+                    type: array
+                  secret:
+                    type: string
+                    description: Auto-generated if not provided
+                  status:
+                    type: string
+                    enum: [ACTIVE, DISABLED]
+```
+
+### Example Registration
+
+```python
+# Agent registers for loan events
+webhook = api.create_webhook(
+    url="https://agent.meridian.com/webhooks/loans",
+    events=["loan.status.changed", "loan.disbursement.completed"],
+    secret="whsec_abc123"
+)
+print(f"Webhook ID: {webhook.id}")
+```
+
+---
+
+## Webhook Delivery
+
+```python
+def deliver_webhook(webhook: Webhook, event: Event) -> DeliveryResult:
+    """Deliver event to webhook endpoint."""
+    
+    payload = json.dumps(event.to_dict())
+    signature = compute_signature(payload, webhook.secret)
+    
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Id": webhook.id,
+        "X-Webhook-Signature": f"sha256={signature}",
+        "X-Webhook-Timestamp": str(int(time.time())),
+        "X-Event-Id": event.id,
+        "X-Event-Type": event.type
+    }
+    
+    try:
+        response = requests.post(
+            webhook.url,
+            data=payload,
+            headers=headers,
+            timeout=30
+        )
+        
+        if response.status_code >= 200 and response.status_code < 300:
+            return DeliveryResult(status="DELIVERED", response_code=response.status_code)
+        else:
+            return DeliveryResult(status="FAILED", response_code=response.status_code)
+    
+    except requests.Timeout:
+        return DeliveryResult(status="TIMEOUT")
+    except requests.RequestException as e:
+        return DeliveryResult(status="ERROR", error=str(e))
+```
+
+### Signature Verification (Agent Side)
+
+```python
+def verify_webhook_signature(payload: bytes, signature: str, secret: str) -> bool:
+    """Verify webhook came from Meridian."""
+    
+    expected = hmac.new(
+        secret.encode(),
+        payload,
+        hashlib.sha256
+    ).hexdigest()
+    
+    return hmac.compare_digest(f"sha256={expected}", signature)
+
+# In webhook handler
+@app.post("/webhooks/loans")
+async def handle_webhook(request: Request):
+    payload = await request.body()
+    signature = request.headers.get("X-Webhook-Signature")
+    
+    if not verify_webhook_signature(payload, signature, WEBHOOK_SECRET):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    
+    event = json.loads(payload)
+    # Process event...
+    
+    return {"received": True}
+```
+
+---
+
+## Retry Policy
+
+Failed deliveries get retried with exponential backoff:
+
+```python
+RETRY_SCHEDULE = [
+    timedelta(minutes=1),
+    timedelta(minutes=5),
+    timedelta(minutes=30),
+    timedelta(hours=2),
+    timedelta(hours=8),
+    timedelta(hours=24)
+]
+
+def schedule_retry(event_id: str, webhook_id: str, attempt: int):
+    """Schedule retry with exponential backoff."""
+    
+    if attempt >= len(RETRY_SCHEDULE):
+        # Max retries exceeded
+        mark_event_failed(event_id, webhook_id)
+        alert_webhook_failure(webhook_id)
+        return
+    
+    delay = RETRY_SCHEDULE[attempt]
+    queue_delivery(event_id, webhook_id, attempt + 1, delay)
+```
+
+### Delivery Status Endpoint
+
+```yaml
+paths:
+  /webhooks/{webhookId}/deliveries:
+    get:
+      operationId: listDeliveries
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, DELIVERED, FAILED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        eventId:
+                          type: string
+                        eventType:
+                          type: string
+                        status:
+                          type: string
+                        attempts:
+                          type: integer
+                        lastAttempt:
+                          type: string
+                          format: date-time
+                        nextAttempt:
+                          type: string
+                          format: date-time
+```
+
+---
+
+## Handling Duplicate Events
+
+Events may be delivered more than once. Agents must be idempotent:
+
+```python
+# Agent-side deduplication
+processed_events = set()  # In practice, use persistent storage
+
+@app.post("/webhooks/loans")
+async def handle_webhook(request: Request):
+    event = await parse_and_verify(request)
+    
+    # Deduplicate
+    if event["id"] in processed_events:
+        return {"received": True, "duplicate": True}
+    
+    # Process
+    await process_event(event)
+    
+    # Mark processed
+    processed_events.add(event["id"])
+    
+    return {"received": True}
+```
+
+---
+
+## Agent Recovery Rules
+
+| Delivery Issue | Agent Action |
+|----------------|--------------|
+| Signature invalid | Reject, log security alert |
+| Duplicate event | Acknowledge, skip processing |
+| Processing error | Return 500, expect retry |
+| Unknown event type | Acknowledge, ignore |
+| Missed events | Use GET /events to catch up |
+
+---
+
+## Operator Notes
+
+> **Debugging webhooks:**
+> - Check delivery history in dashboard
+> - Verify webhook URL is accessible
+> - Review signature mismatches
+> - Dashboard: Grafana → Webhooks → Delivery Success Rate
+
+**Common traps:**
+- Webhook endpoint times out → use async processing
+- Signature uses wrong secret → regenerate and update
+- Firewall blocks our IPs → whitelist Meridian IPs
+- Events pile up during outage → use catch-up endpoint
+
+---
+
+## Tests to Add
+
+- [ ] Webhook delivery succeeds with valid signature
+- [ ] Failed delivery triggers retry with backoff
+- [ ] Max retries triggers failure alert
+- [ ] Duplicate events handled idempotently
+- [ ] Catch-up endpoint returns missed events
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: When should we use webhooks vs polling?**
+
+**A:** Use webhooks for:
+- Real-time notifications (status changes, decisions)
+- High-frequency events
+- When agents need immediate action
+
+Use polling for:
+- One-time status checks
+- When webhook infrastructure is complex
+- Backup mechanism (poll if webhook fails)
+
+**Q: How do we handle webhook signature verification?**
+
+**A:** Use HMAC-SHA256 with a shared secret. Include timestamp in signature to prevent replay attacks. Agents should verify signature before processing. If signature is invalid, reject immediately and log security alert.
+
+**Q: What if webhook delivery fails permanently?**
+
+**A:** After max retries (usually 6 attempts over 24 hours), mark as failed and alert operations. Agent should use catch-up endpoint to retrieve missed events. Consider dead-letter queue for manual review.
+
+**Q: How do we prevent webhook replay attacks?**
+
+**A:** Include timestamp in signature. Agents should reject events older than 5 minutes. Store processed event IDs to prevent duplicate processing even if timestamp check fails.
+
+**Q: Can agents subscribe to multiple event types?**
+
+**A:** Yes. Register multiple webhooks or use event filtering. Include event type in webhook registration so agents only receive relevant events.
+
+---
+
+## Lab: Implement Webhook Delivery with Retries
+
+**Objective:** Build a webhook delivery system with exponential backoff and retry logic.
+
+**Requirements:**
+1. Deliver events to registered webhooks
+2. Retry failed deliveries with exponential backoff
+3. Verify webhook signatures
+4. Track delivery status
+5. Support catch-up endpoint for missed events
+
+**Implementation:**
+```python
+async def deliver_webhook(webhook: Webhook, event: Event) -> DeliveryResult:
+    payload = json.dumps(event.to_dict())
+    signature = compute_signature(payload, webhook.secret)
+    
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Signature": f"sha256={signature}",
+        "X-Webhook-Timestamp": str(int(time.time())),
+        "X-Event-Id": event.id
+    }
+    
+    max_retries = 6
+    retry_schedule = [60, 300, 900, 3600, 14400, 86400]  # 1m, 5m, 15m, 1h, 4h, 24h
+    
+    for attempt in range(max_retries):
+        try:
+            response = await http_client.post(
+                webhook.url,
+                data=payload,
+                headers=headers,
+                timeout=30
+            )
+            
+            if 200 <= response.status_code < 300:
+                return DeliveryResult(status="DELIVERED", attempt=attempt + 1)
+            
+            # Non-2xx response - retry
+            if attempt < max_retries - 1:
+                await asyncio.sleep(retry_schedule[attempt])
+                continue
+            
+            return DeliveryResult(status="FAILED", attempt=attempt + 1)
+            
+        except Exception as e:
+            if attempt < max_retries - 1:
+                await asyncio.sleep(retry_schedule[attempt])
+                continue
+            
+            return DeliveryResult(status="ERROR", error=str(e), attempt=attempt + 1)
+    
+    return DeliveryResult(status="FAILED", attempt=max_retries)
+```
+
+**Test Cases:**
+- [ ] Successful delivery → returns DELIVERED
+- [ ] Temporary failure → retries with backoff
+- [ ] Permanent failure → marks as FAILED after max retries
+- [ ] Timeout → retries with backoff
+- [ ] Invalid signature → agent rejects, we don't retry
+- [ ] Catch-up endpoint → returns missed events
+
+**Success Criteria:**
+- [ ] Retries use exponential backoff
+- [ ] Max retries enforced
+- [ ] Delivery status tracked
+- [ ] Failed deliveries alert operations
+- [ ] Catch-up endpoint works correctly
+
+---
+
+**PM:** What if the agent is down for a day?
+
+**Dev:** They can query the events endpoint to catch up. We store events for 30 days. Between webhooks and catch-up, nothing gets lost.

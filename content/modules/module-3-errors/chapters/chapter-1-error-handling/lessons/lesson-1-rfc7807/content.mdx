@@ -1,0 +1,170 @@
+---
+id: "lesson-1-rfc7807"
+slug: "rfc7807"
+title: "Structured Error Models (RFC 7807)"
+description: "Machine-readable errors that tell agents what to do next."
+order: 1
+chapterId: "chapter-1-error-handling"
+moduleId: "module-3-errors"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["errors", "rfc7807", "problem-details"]
+difficulty: "intermediate"
+---
+
+# Structured Error Models (RFC 7807)
+
+> **PM:** "The agent got a 500 error and decided to retry 10,000 times."  
+> **Dev:** "That's not a bug, that's optimism."  
+> **PM:** "My pager disagrees."
+
+---
+
+## Why Structured Errors?
+
+**Dev:** When an API returns `{"error": "Something went wrong"}`, what should an agent do?
+
+**PM:** Retry?
+
+**Dev:** Maybe. But what if the error is "invalid credit card"? Retrying won't help.
+
+**PM:** So the agent needs to know *why* it failed.
+
+**Dev:** Exactly. RFC 7807 defines a standard format for this.
+
+---
+
+## The Problem Details Format
+
+```json
+{
+  "type": "https://api.meridian.com/errors/insufficient-funds",
+  "title": "Insufficient Funds",
+  "status": 400,
+  "detail": "Account ABC123 has $50.00, but $100.00 is required",
+  "instance": "/transfers/tx-789"
+}
+```
+
+| Field | Purpose | Agent Use |
+|-------|---------|-----------|
+| `type` | URI identifying error type | Look up recovery action |
+| `title` | Human-readable summary | Logging |
+| `status` | HTTP status code | Match response code |
+| `detail` | Specific description | Parse for values |
+| `instance` | Path to problem resource | Reference in retry |
+
+**PM:** The `type` is a URL?
+
+**Dev:** Yes. It should point to documentation explaining the error and how to fix it.
+
+---
+
+## Error Categories
+
+### Retryable Errors
+
+```json
+{
+  "type": "https://api.meridian.com/errors/service-unavailable",
+  "title": "Service Temporarily Unavailable",
+  "status": 503,
+  "detail": "Credit bureau is not responding. Try again in 30 seconds.",
+  "instance": "/credit-checks/chk-456"
+}
+```
+
+**Agent action:** Wait for `Retry-After` header, then retry.
+
+### Fixable Errors
+
+```json
+{
+  "type": "https://api.meridian.com/errors/invalid-amount",
+  "title": "Invalid Amount",
+  "status": 400,
+  "detail": "Amount must be between $1,000 and $100,000. Received: $500",
+  "instance": "/applications"
+}
+```
+
+**Agent action:** Adjust input, retry once.
+
+### Terminal Errors
+
+```json
+{
+  "type": "https://api.meridian.com/errors/loan-already-funded",
+  "title": "Loan Already Funded",
+  "status": 409,
+  "detail": "Loan loan-123 was funded on 2024-01-15",
+  "instance": "/disbursements/loan-123"
+}
+```
+
+**Agent action:** Stop, report success (goal already achieved).
+
+### Escalation Errors
+
+```json
+{
+  "type": "https://api.meridian.com/errors/manual-review-required",
+  "title": "Manual Review Required",
+  "status": 403,
+  "detail": "Application exceeds automated approval threshold",
+  "instance": "/applications/app-789"
+}
+```
+
+**Agent action:** Stop, notify human operator.
+
+---
+
+## Agent Recovery Rules
+
+| Status | Type Pattern | Agent Action |
+|--------|--------------|--------------|
+| 400 | `invalid-*` | Parse detail, fix input, retry once |
+| 401 | `authentication-*` | Refresh credentials, retry |
+| 403 | `requires-*` | Escalate to human |
+| 404 | `not-found` | Resource doesn't exist, stop |
+| 409 | `already-*` | Treat as success, parse existing state |
+| 422 | `mismatch-*` | Fix idempotency issue, retry |
+| 429 | `rate-limit-*` | Wait for Retry-After, retry |
+| 500 | `internal-*` | Retry with backoff, max 3 |
+| 503 | `unavailable-*` | Retry with backoff, max 5 |
+
+---
+
+## Operator Notes
+
+> **Debugging error responses:**
+> - All errors should include `X-Request-Id` for tracing
+> - Log the full problem details, not just status code
+> - Track error type frequency in metrics
+> - Alert on new/unknown error types
+
+**Common traps:**
+- Returning generic 500 for all server errors → agent can't distinguish
+- Missing `detail` field → no actionable information
+- `type` URLs that 404 → confusing for debugging
+
+---
+
+## Tests to Add
+
+- [ ] All 4xx responses match ProblemDetails schema
+- [ ] All 5xx responses match ProblemDetails schema
+- [ ] `type` URLs resolve to documentation
+- [ ] 429 responses include `Retry-After` header
+- [ ] Error types are consistent across endpoints
+
+---
+
+**PM:** So we need to update all our error responses?
+
+**Dev:** Yes. Module 8 has a checklist for the rollout. Start with the highest-traffic endpoints.
+
+**PM:** And agents will actually parse this?
+
+**Dev:** If they're well-built, yes. The `type` field lets them look up the recovery action in their own configuration.

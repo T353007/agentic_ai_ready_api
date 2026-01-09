@@ -1,0 +1,214 @@
+---
+id: "lesson-2-rise-of-agents"
+slug: "rise-of-agents"
+title: "The Rise of Agent-Ready APIs"
+description: "Why AI agents need different APIs than humans, and what happens when they don't get them."
+order: 2
+chapterId: "chapter-1-getting-started"
+moduleId: "module-1-welcome"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["agents", "fundamentals", "architecture"]
+difficulty: "beginner"
+---
+
+# The Rise of Agent-Ready APIs
+
+> **PM:** "Our AI assistant tried to fund a loan, order coffee, and cancel a Kubernetes node with the same API call."  
+> **Dev:** "So it works?"  
+> **PM:** "Depends on whether you ask the CFO or the barista."
+
+---
+
+## Chatbots vs Agents
+
+**PM:** What's the difference between a chatbot and an agent?
+
+**Dev:** A chatbot answers questions. An agent *does things*.
+
+| | Chatbot | Agent |
+|--|---------|-------|
+| **Action** | "Your interest rate is 5.2%" | Actually processes the loan |
+| **Loop** | Single response | Plan → Act → Observe → Repeat |
+| **Failure mode** | Wrong answer | Wrong action (with real consequences) |
+| **Recovery** | User asks again | Agent retries (possibly forever) |
+
+**PM:** So when our agent tried to disburse a loan, it wasn't just giving an answer...
+
+**Dev:** It was calling `POST /disbursements` with real money. And when it got a timeout, it retried. And retried. And—
+
+**PM:** Three loans. I remember.
+
+---
+
+## The Agent Control Loop
+
+Agents follow a pattern: **Plan → Act → Observe → Reflect → Comply**
+
+```
+┌─────────────────────────────────────────┐
+│                 AGENT                   │
+├─────────────────────────────────────────┤
+│  1. PLAN    - Decide what to do next    │
+│  2. ACT     - Call an API               │
+│  3. OBSERVE - Check the response        │
+│  4. REFLECT - Did it work? What next?   │
+│  5. COMPLY  - Follow safety constraints │
+│                                         │
+│  └── Loop until goal met or blocked     │
+└─────────────────────────────────────────┘
+```
+
+**PM:** So the agent keeps looping until it succeeds?
+
+**Dev:** Or until something stops it. The problem is: our APIs weren't designed for loops. They were designed for humans who click once and wait.
+
+---
+
+## Why Human-Designed APIs Fail
+
+**PM:** Walk me through what went wrong with the disbursement.
+
+**Dev:** Let's trace it:
+
+1. Agent calls `POST /disbursements` with loan data
+2. Server processes request, creates disbursement
+3. Response times out (network hiccup)
+4. Agent doesn't know if it worked
+5. Agent retries with same data
+6. Server creates *another* disbursement
+7. Repeat
+
+**PM:** Why didn't the server recognize it was the same request?
+
+**Dev:** Because we didn't give it a way to. No idempotency key. No deduplication. Just "here's a POST, make a thing."
+
+**PM:** What else is broken?
+
+**Dev:** Let me count the ways:
+
+| Problem | Human Workaround | Agent Reality |
+|---------|------------------|---------------|
+| Vague error: "Something went wrong" | Read the screen, try again | Retry forever |
+| No idempotency | User clicks once | Agent retries 100 times |
+| Hidden side effects | User knows context | Agent has no idea |
+| State not queryable | User remembers | Agent can't check |
+| UI-coupled responses | User reads HTML | Agent parses JSON and fails |
+
+---
+
+## The Five Pillars
+
+**PM:** So what makes an API "agent-ready"?
+
+**Dev:** Five things:
+
+### 1. Deterministic
+
+Same input + same state = same output. Always.
+
+```
+// BAD: Returns different results each time
+GET /credit-score/123 → 720
+GET /credit-score/123 → 718
+GET /credit-score/123 → 722
+
+// GOOD: Consistent until underlying data changes
+GET /credit-score/123?as_of=2024-01-15 → 720
+GET /credit-score/123?as_of=2024-01-15 → 720
+```
+
+### 2. Idempotent
+
+Safe to retry. Same request twice = same result once.
+
+```
+// With idempotency key
+POST /disbursements
+X-Idempotency-Key: loan-123-disburse-v1
+
+// First call: creates disbursement, returns 201
+// Second call: returns cached 201 (no new disbursement)
+```
+
+### 3. Structured Errors
+
+Machine-readable, not human-readable.
+
+```json
+// BAD
+{ "error": "Something went wrong" }
+
+// GOOD (RFC 7807)
+{
+  "type": "https://api.meridian.com/errors/insufficient-funds",
+  "title": "Insufficient Funds",
+  "status": 400,
+  "detail": "Account 456 has $50, but $100 is required",
+  "instance": "/disbursements/789"
+}
+```
+
+### 4. Explicit State
+
+Agent can query where things are in a workflow.
+
+```
+GET /loans/123/status
+{
+  "state": "APPROVED",
+  "next_actions": ["DISBURSE", "CANCEL"],
+  "blocked_reason": null
+}
+```
+
+### 5. Guardrails
+
+Protection against runaway agents.
+
+- Rate limits
+- Amount caps
+- Required human approval above threshold
+- Circuit breakers
+
+---
+
+## Agent Recovery Rules
+
+| Scenario | Agent Action |
+|----------|--------------|
+| Timeout on POST | Check if resource exists, then retry with idempotency key |
+| 409 Conflict | Resource already exists, treat as success |
+| 429 Rate Limited | Wait for `Retry-After` header duration |
+| 500 Server Error | Retry with exponential backoff (max 3 attempts) |
+| 400 Bad Request | Parse error details, fix input, retry once |
+| 403 Forbidden | Escalate to human |
+
+---
+
+## Operator Notes
+
+> **When investigating agent-related incidents:**
+> - Filter logs by `X-Request-Id` and `X-Idempotency-Key`
+> - Check for duplicate entries with same idempotency key
+> - Look for retry patterns (same endpoint, same payload, short intervals)
+> - Dashboard: Grafana → Agent Activity → Retry Storm Detection
+
+---
+
+## Tests to Add
+
+- [ ] Idempotency: Same key on POST returns identical response
+- [ ] Determinism: Same GET returns same response (for same state)
+- [ ] Error format: All 4xx/5xx responses match RFC 7807 schema
+- [ ] Rate limit: Returns 429 with `Retry-After` when exceeded
+
+---
+
+**PM:** This is a lot to fix.
+
+**Dev:** We'll take it one module at a time. Next: the specific patterns for deterministic contracts.
+
+**PM:** And we'll finally fix that disbursement endpoint?
+
+**Dev:** First thing in Module 2.

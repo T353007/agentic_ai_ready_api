@@ -1,0 +1,543 @@
+---
+id: "lesson-3-openapi"
+slug: "openapi"
+title: "OpenAPI 3.2 Schemas"
+description: "Write precise, machine-readable API contracts that agents can parse using the latest OpenAPI spec."
+order: 3
+chapterId: "chapter-1-determinism"
+moduleId: "module-2-contracts"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["openapi", "schema", "json-schema", "contracts"]
+difficulty: "intermediate"
+---
+
+# OpenAPI 3.2 Schemas
+
+> **PM:** "Can the agent read our API docs?"  
+> **Dev:** "If by 'read' you mean 'parse the OpenAPI spec and yell about missing descriptions,' yes."  
+> **PM:** "Is it yelling right now?"  
+> **Dev:** "Constantly. But at least it's yelling in a structured, machine-readable format."
+
+---
+
+## Why OpenAPI 3.2?
+
+**Dev:** OpenAPI 3.2 builds on 3.1's JSON Schema compatibility and adds features specifically useful for agent integrations.
+
+| Feature | OpenAPI 3.1 | OpenAPI 3.2 |
+|---------|-------------|-------------|
+| JSON Schema alignment | Draft 2020-12 | Full Draft 2020-12 |
+| Webhooks | Supported | Enhanced with `pathItemRef` |
+| Path Item `$ref` | Basic | Override fields on reference |
+| `summary` on `$ref` | No | Yes, for documentation |
+| Overlays | Not supported | Overlay Specification 1.0 |
+| CommonMark | Limited | Extended support |
+
+**PM:** What's this overlay thing?
+
+**Dev:** Overlays let agents modify specs without changing the original. They can add their own extensions, custom retry policies, or SDK hints on top of our base spec.
+
+---
+
+## New in OpenAPI 3.2
+
+### 1. Path Item Reference Overrides
+
+In 3.1, you could reference a path item but couldn't override anything. In 3.2, you can:
+
+```yaml
+# Base path item (reusable)
+components:
+  pathItems:
+    StatusCheck:
+      get:
+        operationId: getStatus
+        summary: Check resource status
+        responses:
+          '200':
+            description: Status retrieved
+
+# Override when referencing
+paths:
+  /loans/{id}/status:
+    $ref: '#/components/pathItems/StatusCheck'
+    summary: Check loan status  # Override summary
+    description: |
+      Returns current loan status with valid transitions.
+      Agents should poll this after async operations.
+```
+
+### 2. Summary on Schema References
+
+Now you can add context when referencing:
+
+```yaml
+requestBody:
+  content:
+    application/json:
+      schema:
+        $ref: '#/components/schemas/DisbursementRequest'
+        summary: Request to disburse funds to borrower
+```
+
+### 3. Enhanced Webhook Definitions
+
+```yaml
+webhooks:
+  loanStatusChanged:
+    post:
+      operationId: handleLoanStatusChange
+      summary: Receive loan status updates
+      description: |
+        Called when loan status changes. Your endpoint must:
+        - Respond within 30 seconds
+        - Return 2xx to acknowledge
+        - Be idempotent (we may retry)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoanStatusEvent'
+      responses:
+        '200':
+          description: Event acknowledged
+      x-agent-hints:
+        retryPolicy: exponential
+        maxRetries: 5
+```
+
+---
+
+## Schema Best Practices
+
+### Be Explicit About Types
+
+```yaml
+# BAD: Vague, agent guesses
+properties:
+  amount:
+    type: number
+
+# GOOD: Precise constraints
+properties:
+  amount:
+    type: number
+    minimum: 0.01
+    maximum: 1000000
+    description: Disbursement amount in USD
+    example: 10000.00
+```
+
+### Use Const for Fixed Values
+
+```yaml
+# BAD: Enum with one value
+properties:
+  currency:
+    type: string
+    enum: ["USD"]
+
+# GOOD: Const makes it clear
+properties:
+  currency:
+    type: string
+    const: "USD"
+    description: Only USD supported
+```
+
+### Handle Nullable with Type Arrays (3.1+ style)
+
+```yaml
+properties:
+  memo:
+    type:
+      - string
+      - 'null'
+    description: Optional memo, null if not provided
+```
+
+### Required Fields
+
+```yaml
+# Always mark required fields explicitly
+LoanRequest:
+  type: object
+  required:
+    - borrowerId
+    - amount
+    - term
+  properties:
+    borrowerId:
+      type: string
+    amount:
+      type: number
+    term:
+      type: integer
+      description: Loan term in months
+    memo:
+      type: string
+      description: Optional note (not required)
+```
+
+---
+
+## Complete Example
+
+Here's a well-documented loan application endpoint using OpenAPI 3.2:
+
+```yaml
+openapi: 3.2.0
+info:
+  title: Meridian Loan API
+  version: 2.0.0
+  description: |
+    API for loan applications. All endpoints are idempotent 
+    and return RFC 7807 errors.
+  x-agent-capabilities:
+    idempotency: true
+    webhooks: true
+    asyncPolling: true
+
+paths:
+  /applications:
+    post:
+      operationId: createApplication
+      summary: Create a loan application
+      description: |
+        Submit a new loan application. Use X-Idempotency-Key to 
+        safely retry on timeout.
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9-_]{16,64}$'
+          description: |
+            Unique key for this request. 
+            Recommended format: {borrowerId}-apply-{timestamp}
+          example: "borrower-456-apply-1704067200"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationRequest'
+              summary: Loan application details
+            example:
+              borrowerId: "borrower-456"
+              amount: 25000
+              term: 36
+              purpose: "debt_consolidation"
+      responses:
+        '201':
+          description: Application created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+webhooks:
+  applicationDecision:
+    $ref: '#/components/pathItems/WebhookHandler'
+    summary: Application decision webhook
+    description: Called when underwriting decision is made
+
+components:
+  pathItems:
+    WebhookHandler:
+      post:
+        requestBody:
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEvent'
+        responses:
+          '200':
+            description: Acknowledged
+
+  schemas:
+    ApplicationRequest:
+      type: object
+      required:
+        - borrowerId
+        - amount
+        - term
+        - purpose
+      properties:
+        borrowerId:
+          type: string
+          pattern: '^borrower-[a-zA-Z0-9]+$'
+          description: Unique borrower identifier
+          example: "borrower-456"
+        amount:
+          type: integer
+          minimum: 1000
+          maximum: 100000
+          description: Requested loan amount in USD (whole dollars)
+          example: 25000
+        term:
+          type: integer
+          enum: [12, 24, 36, 48, 60]
+          description: Loan term in months
+          example: 36
+        purpose:
+          type: string
+          enum:
+            - debt_consolidation
+            - home_improvement
+            - major_purchase
+            - medical
+            - other
+          description: Primary purpose of the loan
+        notes:
+          type:
+            - string
+            - 'null'
+          maxLength: 500
+          description: Optional notes from borrower
+          
+    ApplicationResponse:
+      type: object
+      required:
+        - applicationId
+        - status
+        - createdAt
+      properties:
+        applicationId:
+          type: string
+          pattern: '^app-[a-zA-Z0-9]+$'
+          example: "app-789"
+        borrowerId:
+          type: string
+        amount:
+          type: integer
+        term:
+          type: integer
+        status:
+          type: string
+          enum:
+            - SUBMITTED
+            - UNDER_REVIEW
+            - APPROVED
+            - DECLINED
+            - CANCELLED
+          description: Current application status
+        createdAt:
+          type: string
+          format: date-time
+        nextActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - UPLOAD_DOCUMENTS
+              - AWAIT_DECISION
+              - ACCEPT_OFFER
+              - CANCEL
+          description: Valid next actions for this application
+          
+    WebhookEvent:
+      type: object
+      required:
+        - eventId
+        - eventType
+        - data
+      properties:
+        eventId:
+          type: string
+        eventType:
+          type: string
+          enum:
+            - application.decision.made
+            - loan.status.changed
+            - disbursement.completed
+        data:
+          type: object
+        timestamp:
+          type: string
+          format: date-time
+          
+    ProblemDetails:
+      type: object
+      required:
+        - type
+        - title
+        - status
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+          
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.meridian.com/errors/invalid-amount"
+            title: "Invalid Amount"
+            status: 400
+            detail: "Amount must be between 1000 and 100000"
+            
+    Conflict:
+      description: Resource already exists
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+            
+    UnprocessableEntity:
+      description: Idempotency key mismatch
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+            
+    RateLimited:
+      description: Too many requests
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds to wait
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+```
+
+---
+
+## Agent Extensions
+
+OpenAPI 3.2 works well with custom extensions for agent hints:
+
+```yaml
+x-agent-hints:
+  retryable: true
+  idempotencyKeyPattern: "{resourceId}-{action}-{timestamp}"
+  rateLimitBucket: "applications"
+  asyncTimeout: 30000
+  pollInterval: 5000
+```
+
+Agents can parse these to configure their behavior automatically.
+
+---
+
+## Agent Recovery Rules
+
+| Schema Violation | Agent Action |
+|------------------|--------------|
+| Missing required field | Add field with appropriate value |
+| Value out of range | Clamp to valid range or error |
+| Invalid enum value | Use closest valid option or error |
+| Pattern mismatch | Fix format and retry |
+| Type mismatch | Convert or error |
+
+---
+
+## Operator Notes
+
+> **Schema maintenance:**
+> - Validate spec with `spectral` or `redocly` in CI
+> - Auto-generate clients from spec (openapi-generator)
+> - Version specs: `/v1/`, `/v2/` for breaking changes
+> - Keep examples up to date with actual responses
+> - Use Overlays for environment-specific modifications
+
+**Common traps:**
+- `additionalProperties: true` → agents send garbage fields
+- Missing `enum` descriptions → agents guess wrong
+- No `example` → harder to test and understand
+
+---
+
+## Tests to Add
+
+- [ ] OpenAPI spec validates without errors (use `vacuum` or `spectral`)
+- [ ] All responses match their schema
+- [ ] Required fields actually cause 400 when missing
+- [ ] Enum values outside list cause 400
+- [ ] Examples in spec are valid requests/responses
+- [ ] Webhook schemas match actual event payloads
+
+---
+
+## Q&A: Chapter Review
+
+**Q: Why use OpenAPI 3.2 instead of 3.1 or 3.0?**
+
+**A:** 3.2 adds path item reference overrides, better webhook support, and full JSON Schema Draft 2020-12 compatibility. These features make specs more maintainable and agent-friendly. If you're starting fresh, use 3.2. If you have existing 3.1 specs, they're still valid.
+
+**Q: How do we handle breaking changes in OpenAPI specs?**
+
+**A:** Version your endpoints (`/v1/`, `/v2/`) and maintain separate schemas. Document deprecation dates. Use `deprecated: true` in the spec. Agents can check version numbers and migrate gradually.
+
+**Q: Should we auto-generate code from OpenAPI specs?**
+
+**A:** Yes, for client SDKs. For server code, consider it carefully—generated code can be harder to customize. Many teams write specs first, generate clients, then implement servers manually.
+
+**Q: What about OpenAPI overlays?**
+
+**A:** Overlays let you customize specs for different environments (dev, staging, prod) or add agent-specific hints without changing the base spec. Useful for multi-tenant APIs or when different agents need different configurations.
+
+**Q: How detailed should examples be?**
+
+**A:** Very detailed. Include edge cases, error responses, and realistic data. Agents learn from examples. If your example shows `amount: 10000`, agents will use similar values.
+
+---
+
+## Lab: Write a Complete OpenAPI Spec
+
+**Objective:** Create an OpenAPI 3.2 spec for a loan application endpoint.
+
+**Requirements:**
+1. Use OpenAPI 3.2.0
+2. Include all request/response schemas
+3. Document idempotency key header
+4. Define all error responses (400, 409, 422, 429, 500)
+5. Add examples for success and error cases
+6. Include agent hints (`x-agent-hints`)
+
+**Endpoint:** `POST /applications`
+
+**Success Criteria:**
+- [ ] Spec validates with `spectral` or `vacuum` (no errors)
+- [ ] All schemas use proper types and constraints
+- [ ] Error responses follow RFC 7807 format
+- [ ] Examples match actual API behavior
+- [ ] Agent hints are documented
+- [ ] Spec can generate a working client SDK
+
+**Bonus:** Add webhook definition for `application.decision.made` event.
+
+---
+
+**PM:** This is really detailed.
+
+**Dev:** That's the point. An agent reading this spec knows exactly what to send and what to expect. No guessing.
+
+**PM:** And the 3.2 stuff?
+
+**Dev:** The path item overrides and webhook improvements are huge for us. We can define patterns once and reuse everywhere. Agents parsing our spec get consistent behavior across all endpoints.

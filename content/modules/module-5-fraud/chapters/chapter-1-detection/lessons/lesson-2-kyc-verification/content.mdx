@@ -1,0 +1,305 @@
+---
+id: "lesson-2-kyc"
+slug: "kyc-verification"
+title: "KYC Verification"
+description: "Build Know Your Customer checks that are fast, accurate, and agent-friendly."
+order: 2
+chapterId: "chapter-1-detection"
+moduleId: "module-5-fraud"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["kyc", "identity", "verification"]
+difficulty: "intermediate"
+---
+
+# KYC Verification
+
+> **PM:** "The agent approved a loan for 'Mickey Mouse' at '123 Fake Street.'"  
+> **Dev:** "Did it check KYC?"  
+> **PM:** "It tried. The KYC service returned 'UNKNOWN' and the agent said 'good enough.'"  
+> **Dev:** "That's... not how KYC works."
+
+---
+
+## KYC Components
+
+Know Your Customer (KYC) is a multi-step verification process:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                       KYC Pipeline                              │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌──────────────┐   ┌──────────────┐   ┌──────────────┐         │
+│  │   Identity   │ → │   Address    │ → │   Sanctions  │         │
+│  │ Verification │   │ Verification │   │   Screening  │         │
+│  └──────────────┘   └──────────────┘   └──────────────┘         │
+│         │                  │                   │                │
+│         │                  │                   │                │
+│         ▼                  ▼                   ▼                │
+│  ┌──────────────────────────────────────────────────┐           │
+│  │              Risk Assessment                     │           │
+│  │   • Combine signals                              │           │
+│  │   • Apply business rules                         │           │
+│  │   • Determine approval path                      │           │
+│  └──────────────────────────────────────────────────┘           │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Identity Verification
+
+### Request Format
+
+```json
+{
+  "applicant": {
+    "firstName": "John",
+    "lastName": "Smith",
+    "dateOfBirth": "1985-03-15",
+    "ssn": "XXX-XX-1234",  // Last 4 digits
+    "phone": "+14155551234",
+    "email": "john.smith@example.com"
+  },
+  "documents": [
+    {
+      "type": "DRIVERS_LICENSE",
+      "documentId": "doc_abc123"
+    }
+  ],
+  "consents": {
+    "kycCheck": {
+      "timestamp": "2024-01-15T10:30:00Z",
+      "version": "kyc-consent-v2"
+    }
+  }
+}
+```
+
+### Response Format
+
+```json
+{
+  "verificationId": "kyc_xyz789",
+  "status": "COMPLETED",
+  "result": {
+    "identity": {
+      "match": "FULL_MATCH",
+      "confidence": 0.95,
+      "checks": {
+        "nameMatch": true,
+        "dobMatch": true,
+        "ssnMatch": true,
+        "addressMatch": "PARTIAL"
+      }
+    },
+    "document": {
+      "authentic": true,
+      "expired": false,
+      "faceMatch": {
+        "score": 0.92,
+        "threshold": 0.80
+      }
+    },
+    "riskSignals": {
+      "syntheticIdentity": false,
+      "recentAddressChange": true,
+      "multipleSsnHits": false
+    }
+  },
+  "recommendation": "APPROVE",
+  "nextActions": []
+}
+```
+
+---
+
+## Sanctions and PEP Screening
+
+```python
+def screen_sanctions(applicant: dict) -> SanctionsResult:
+    """Screen against OFAC, UN, EU sanctions lists and PEP databases."""
+    
+    # Build search name variants
+    name_variants = generate_name_variants(
+        applicant['firstName'], 
+        applicant['lastName']
+    )
+    
+    # Search sanctions databases
+    ofac_hits = search_ofac(name_variants, applicant.get('dateOfBirth'))
+    un_hits = search_un_sanctions(name_variants)
+    pep_hits = search_pep_database(name_variants, applicant.get('countryOfBirth'))
+    
+    # Score matches
+    all_hits = ofac_hits + un_hits + pep_hits
+    confirmed_matches = []
+    potential_matches = []
+    
+    for hit in all_hits:
+        score = calculate_match_score(applicant, hit)
+        if score > 0.95:
+            confirmed_matches.append(hit)
+        elif score > 0.70:
+            potential_matches.append(hit)
+    
+    return SanctionsResult(
+        status="CLEAR" if not all_hits else "MATCH" if confirmed_matches else "POTENTIAL",
+        confirmedMatches=confirmed_matches,
+        potentialMatches=potential_matches,
+        listsChecked=["OFAC_SDN", "UN_CONSOLIDATED", "EU_SANCTIONS", "PEP_GLOBAL"],
+        checkedAt=datetime.utcnow()
+    )
+```
+
+---
+
+## Handling PARTIAL and UNKNOWN Results
+
+**PM:** What if KYC can't get a definitive answer?
+
+**Dev:** We return structured results with specific guidance.
+
+```python
+def get_kyc_recommendation(result: KYCResult) -> dict:
+    if result.identity.match == "FULL_MATCH" and result.sanctions.status == "CLEAR":
+        return {
+            "recommendation": "APPROVE",
+            "confidence": "HIGH",
+            "nextActions": []
+        }
+    
+    if result.identity.match == "NO_MATCH":
+        return {
+            "recommendation": "DECLINE",
+            "confidence": "HIGH",
+            "reason": "Identity verification failed",
+            "nextActions": []
+        }
+    
+    if result.sanctions.status == "MATCH":
+        return {
+            "recommendation": "DECLINE",
+            "confidence": "HIGH",
+            "reason": "Sanctions match confirmed",
+            "nextActions": []
+        }
+    
+    if result.identity.match == "PARTIAL":
+        return {
+            "recommendation": "MANUAL_REVIEW",
+            "confidence": "MEDIUM",
+            "reason": "Partial identity match requires review",
+            "nextActions": [
+                {"type": "REQUEST_ADDITIONAL_DOCUMENT", "document": "UTILITY_BILL"},
+                {"type": "MANUAL_REVIEW", "queue": "kyc_review"}
+            ]
+        }
+    
+    if result.sanctions.status == "POTENTIAL":
+        return {
+            "recommendation": "MANUAL_REVIEW",
+            "confidence": "LOW",
+            "reason": "Potential sanctions match requires review",
+            "nextActions": [
+                {"type": "MANUAL_REVIEW", "queue": "sanctions_review"}
+            ]
+        }
+    
+    # UNKNOWN - couldn't complete verification
+    return {
+        "recommendation": "RETRY",
+        "confidence": "NONE",
+        "reason": "Verification incomplete",
+        "nextActions": [
+            {"type": "RETRY_WITH_DELAY", "delaySeconds": 300},
+            {"type": "ESCALATE_IF_RETRY_FAILS", "maxRetries": 3}
+        ]
+    }
+```
+
+---
+
+## KYC Status Endpoint
+
+```yaml
+paths:
+  /kyc/{verificationId}/status:
+    get:
+      operationId: getKYCStatus
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verificationId:
+                    type: string
+                  status:
+                    type: string
+                    enum: [PENDING, IN_PROGRESS, COMPLETED, FAILED, REVIEW_REQUIRED]
+                  completedChecks:
+                    type: array
+                    items:
+                      type: string
+                  pendingChecks:
+                    type: array
+                    items:
+                      type: string
+                  estimatedCompletion:
+                    type: string
+                    format: date-time
+```
+
+---
+
+## Agent Recovery Rules
+
+| KYC Status | Recommendation | Agent Action |
+|------------|----------------|--------------|
+| COMPLETED + APPROVE | Auto-approve | Proceed to next step |
+| COMPLETED + DECLINE | Auto-decline | Record reason, stop |
+| COMPLETED + MANUAL_REVIEW | Await human | Poll status, respect SLA |
+| REVIEW_REQUIRED | Await human | Notify, poll status |
+| FAILED | Check errors | Retry with corrected data |
+| PENDING | Processing | Poll every 30 seconds |
+
+---
+
+## Operator Notes
+
+> **Debugging KYC issues:**
+> - Check which specific checks failed
+> - Review name variant generation for edge cases
+> - Monitor sanctions database update schedule
+> - Dashboard: Grafana → KYC Service → Verification Stats
+
+**Common traps:**
+- Name transliteration issues (José vs Jose)
+- Date format mismatches (MM/DD vs DD/MM)
+- Sanctions false positives on common names
+- Stale data from vendors (refresh daily)
+
+---
+
+## Tests to Add
+
+- [ ] Full match returns APPROVE recommendation
+- [ ] Sanctions match returns immediate DECLINE
+- [ ] Partial match triggers manual review
+- [ ] UNKNOWN triggers retry with backoff
+- [ ] Name variants include common misspellings
+- [ ] PEP screening includes all countries
+
+---
+
+**PM:** How fast should KYC be?
+
+**Dev:** Identity verification: 10-30 seconds. Sanctions screening: 2-5 seconds. If we're slower, we're probably hitting rate limits on vendor APIs.
+
+**PM:** And if the vendor is down?
+
+**Dev:** Return 503 with Retry-After. Never approve without completing KYC.

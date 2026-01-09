@@ -1,0 +1,318 @@
+---
+id: "lesson-2-capacity"
+slug: "capacity-analysis"
+title: "Capacity Analysis"
+description: "Calculate income, expenses, and repayment capacity for underwriting."
+order: 2
+chapterId: "chapter-1-scoring"
+moduleId: "module-6-risk"
+prerequisites: []
+estimatedMinutes: 11
+tags: ["capacity", "income", "underwriting"]
+difficulty: "intermediate"
+---
+
+# Capacity Analysis
+
+> **PM:** "The borrower says they make $200,000 a year."  
+> **Dev:** "Their bank statement shows $2,000 a month."  
+> **PM:** "So they're lying?"  
+> **Dev:** "Or they have other accounts. Or they're a freelancer with lumpy income. Or the statement is from their 'spending' account. Capacity analysis is... complicated."
+
+---
+
+## The Income Puzzle
+
+Income comes from many sources:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Income Sources                             │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  Employment (W-2)       │ Self-Employment (1099)                │
+│  ├─ Base salary         │ ├─ Freelance income                   │
+│  ├─ Bonuses             │ ├─ Consulting fees                    │
+│  ├─ Commissions         │ ├─ Gig economy                        │
+│  └─ RSUs/Stock          │ └─ Royalties                          │
+│                         │                                       │
+│  Passive Income         │ Other Income                          │
+│  ├─ Rental income       │ ├─ Alimony/child support              │
+│  ├─ Dividends           │ ├─ Social security                    │
+│  ├─ Interest            │ ├─ Pension                            │
+│  └─ Investment gains    │ └─ Government benefits                │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Income Verification
+
+```python
+def calculate_verified_income(applicant_id: str) -> IncomeAnalysis:
+    """Calculate income from multiple verified sources."""
+    
+    documents = get_documents(applicant_id)
+    
+    income_sources = []
+    
+    # W-2 income
+    w2s = [d for d in documents if d.type == "W2"]
+    if w2s:
+        latest_w2 = max(w2s, key=lambda d: d.tax_year)
+        income_sources.append(IncomeSource(
+            type="EMPLOYMENT",
+            amount=latest_w2.wages,
+            frequency="ANNUAL",
+            verified=True,
+            source_document=latest_w2.id
+        ))
+    
+    # Pay stub income (most recent 3 months)
+    pay_stubs = [d for d in documents if d.type == "PAY_STUB"]
+    if len(pay_stubs) >= 3:
+        avg_gross = sum(ps.gross_pay for ps in pay_stubs) / len(pay_stubs)
+        income_sources.append(IncomeSource(
+            type="PAY_STUB_DERIVED",
+            amount=avg_gross * 12,  # Annualize
+            frequency="ANNUAL",
+            verified=True,
+            source_documents=[ps.id for ps in pay_stubs]
+        ))
+    
+    # Bank statement deposits
+    bank_statements = [d for d in documents if d.type == "BANK_STATEMENT"]
+    if bank_statements:
+        deposits = analyze_deposits(bank_statements)
+        income_sources.append(IncomeSource(
+            type="DEPOSIT_ANALYSIS",
+            amount=deposits.estimated_annual_income,
+            frequency="ANNUAL",
+            verified=False,  # Derived, not directly verified
+            confidence=deposits.confidence
+        ))
+    
+    # Reconcile sources
+    return reconcile_income(income_sources)
+
+def reconcile_income(sources: List[IncomeSource]) -> IncomeAnalysis:
+    """Reconcile potentially conflicting income sources."""
+    
+    verified = [s for s in sources if s.verified]
+    derived = [s for s in sources if not s.verified]
+    
+    if not verified and not derived:
+        return IncomeAnalysis(
+            status="NO_DATA",
+            recommendedAction="REQUEST_DOCUMENTS"
+        )
+    
+    if verified:
+        # Use verified sources
+        primary_income = max(verified, key=lambda s: s.amount)
+        
+        # Check consistency with derived
+        for d in derived:
+            if abs(d.amount - primary_income.amount) / primary_income.amount > 0.3:
+                return IncomeAnalysis(
+                    status="DISCREPANCY",
+                    verified_income=primary_income.amount,
+                    derived_income=d.amount,
+                    discrepancy_pct=abs(d.amount - primary_income.amount) / primary_income.amount,
+                    recommendedAction="MANUAL_REVIEW"
+                )
+        
+        return IncomeAnalysis(
+            status="VERIFIED",
+            income=primary_income.amount,
+            sources=verified
+        )
+    
+    # Only derived available
+    return IncomeAnalysis(
+        status="ESTIMATED",
+        income=max(d.amount for d in derived),
+        confidence=max(d.confidence for d in derived),
+        sources=derived,
+        recommendedAction="REQUEST_VERIFICATION_DOCUMENTS"
+    )
+```
+
+---
+
+## Expense Analysis
+
+```python
+def analyze_expenses(bank_statements: List[BankStatement]) -> ExpenseAnalysis:
+    """Categorize and sum monthly expenses."""
+    
+    categories = {
+        "HOUSING": ["rent", "mortgage", "hoa", "property tax"],
+        "DEBT_PAYMENTS": ["loan payment", "credit card", "student loan"],
+        "UTILITIES": ["electric", "gas", "water", "internet", "phone"],
+        "TRANSPORTATION": ["car payment", "insurance", "gas station"],
+        "LIVING": ["grocery", "food", "restaurant", "entertainment"]
+    }
+    
+    all_transactions = []
+    for statement in bank_statements:
+        all_transactions.extend(statement.transactions)
+    
+    # Filter to debits (expenses)
+    expenses = [tx for tx in all_transactions if tx.amount < 0]
+    
+    # Categorize
+    categorized = defaultdict(list)
+    for expense in expenses:
+        category = categorize_transaction(expense, categories)
+        categorized[category].append(expense)
+    
+    # Calculate monthly averages
+    months = len(set(tx.date.month for tx in all_transactions))
+    monthly_expenses = {
+        cat: abs(sum(tx.amount for tx in txs)) / months
+        for cat, txs in categorized.items()
+    }
+    
+    return ExpenseAnalysis(
+        monthly_total=sum(monthly_expenses.values()),
+        by_category=monthly_expenses,
+        months_analyzed=months
+    )
+```
+
+---
+
+## Debt-to-Income Ratio
+
+```python
+def calculate_dti(applicant_id: str) -> DTIResult:
+    """Calculate front-end and back-end DTI ratios."""
+    
+    income = calculate_verified_income(applicant_id)
+    expenses = analyze_expenses(get_bank_statements(applicant_id))
+    
+    if income.status != "VERIFIED":
+        return DTIResult(
+            status="INCOMPLETE",
+            reason=f"Income status: {income.status}",
+            recommendedAction=income.recommendedAction
+        )
+    
+    monthly_income = income.income / 12
+    
+    # Front-end DTI: housing costs / income
+    housing_expenses = expenses.by_category.get("HOUSING", 0)
+    front_end_dti = housing_expenses / monthly_income
+    
+    # Back-end DTI: all debt payments / income
+    debt_expenses = (
+        expenses.by_category.get("HOUSING", 0) +
+        expenses.by_category.get("DEBT_PAYMENTS", 0)
+    )
+    back_end_dti = debt_expenses / monthly_income
+    
+    return DTIResult(
+        status="COMPLETE",
+        monthly_income=monthly_income,
+        housing_expenses=housing_expenses,
+        total_debt_expenses=debt_expenses,
+        front_end_dti=round(front_end_dti, 3),
+        back_end_dti=round(back_end_dti, 3),
+        evaluation={
+            "front_end": "PASS" if front_end_dti <= 0.28 else "FAIL",
+            "back_end": "PASS" if back_end_dti <= 0.36 else "FAIL"
+        }
+    )
+```
+
+---
+
+## API Response Format
+
+```json
+{
+  "applicantId": "app_123",
+  "capacityAnalysis": {
+    "income": {
+      "status": "VERIFIED",
+      "annual": 85000,
+      "monthly": 7083.33,
+      "sources": [
+        {
+          "type": "EMPLOYMENT",
+          "amount": 85000,
+          "verified": true,
+          "documentId": "doc_w2_456"
+        }
+      ]
+    },
+    "expenses": {
+      "monthlyTotal": 3200,
+      "byCategory": {
+        "HOUSING": 1800,
+        "DEBT_PAYMENTS": 450,
+        "UTILITIES": 250,
+        "TRANSPORTATION": 400,
+        "LIVING": 300
+      }
+    },
+    "dti": {
+      "frontEnd": 0.254,
+      "backEnd": 0.318,
+      "evaluation": {
+        "frontEnd": "PASS",
+        "backEnd": "PASS"
+      }
+    },
+    "disposableIncome": 3883.33,
+    "recommendation": "APPROVE",
+    "maxLoanPayment": 300
+  }
+}
+```
+
+---
+
+## Agent Recovery Rules
+
+| Status | Agent Action |
+|--------|--------------|
+| VERIFIED | Use income figures for underwriting |
+| ESTIMATED | Request verification documents |
+| DISCREPANCY | Queue for manual review |
+| NO_DATA | Request income documents |
+| DTI_FAIL | Calculate max loan amount that passes |
+
+---
+
+## Operator Notes
+
+> **Debugging capacity issues:**
+> - Check document dates (stale data)
+> - Review categorization rules
+> - Verify income source reconciliation
+> - Dashboard: Grafana → Underwriting → Capacity Stats
+
+**Common traps:**
+- Mixing annual and monthly figures
+- Missing debt payments in expense analysis
+- Not accounting for seasonal income variation
+- Stale documents (> 90 days old)
+
+---
+
+## Tests to Add
+
+- [ ] W-2 income correctly extracted and annualized
+- [ ] Pay stub income averaged over 3+ months
+- [ ] DTI calculation matches manual computation
+- [ ] Discrepancy detection catches 30%+ differences
+- [ ] Expense categorization handles edge cases
+
+---
+
+**PM:** What if the income is variable? Freelancers, gig workers?
+
+**Dev:** We take a 12-month average and apply a haircut. 80% of average for variable income. Better safe than sorry.

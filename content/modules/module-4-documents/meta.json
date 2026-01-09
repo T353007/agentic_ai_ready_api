@@ -1,0 +1,15 @@
+{
+  "id": "module-4-documents",
+  "slug": "documents",
+  "title": "Document Intelligence",
+  "description": "Build document intake pipelines with OCR, classification, and validation.",
+  "order": 4,
+  "estimatedHours": 0.7,
+  "prerequisites": ["module-3-errors"],
+  "learningObjectives": [
+    "Design idempotent document upload endpoints",
+    "Implement normalization pipelines",
+    "Extract structured data from tables",
+    "Build the Document Intelligence Bundle (DIB)"
+  ]
+}

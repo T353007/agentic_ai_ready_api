@@ -1,0 +1,119 @@
+---
+id: "lesson-2-checklist"
+slug: "checklist"
+title: "Production Checklist"
+description: "The definitive checklist before shipping agent-ready APIs."
+order: 2
+chapterId: "chapter-1-production"
+moduleId: "module-8-operations"
+prerequisites: []
+estimatedMinutes: 10
+tags: ["checklist", "production", "deployment"]
+difficulty: "beginner"
+---
+
+# Production Checklist
+
+> **PM:** "Are we ready to ship?"  
+> **Dev:** "According to the checklist, we're 94% ready."  
+> **PM:** "What's the other 6%?"  
+> **Dev:** "Hope."
+
+---
+
+## The Checklist
+
+### Contracts ✓
+
+- [ ] OpenAPI 3.2 spec is complete and validated
+- [ ] All request/response schemas defined
+- [ ] Required fields marked as required
+- [ ] Enum values documented
+- [ ] Examples provided for all endpoints
+- [ ] Spec is versioned (`/v1/`, `/v2/`)
+
+### Idempotency ✓
+
+- [ ] All POST endpoints accept `X-Idempotency-Key`
+- [ ] Duplicate requests return original response
+- [ ] Idempotency keys expire after 24-48 hours
+- [ ] Mismatched payloads return 422
+- [ ] Concurrent requests handled safely
+
+### Errors ✓
+
+- [ ] All errors follow RFC 7807
+- [ ] `type` URIs resolve to documentation
+- [ ] 429 responses include `Retry-After`
+- [ ] 5xx errors don't expose internal details
+- [ ] Error catalog published
+
+### Observability ✓
+
+- [ ] All requests have `X-Request-Id`
+- [ ] Structured logging (JSON format)
+- [ ] Metrics: latency, error rate, retry rate
+- [ ] Distributed tracing enabled
+- [ ] Alerts configured for anomalies
+
+### Guardrails ✓
+
+- [ ] Rate limits documented and enforced
+- [ ] Amount caps for high-risk operations
+- [ ] Human approval above thresholds
+- [ ] Circuit breakers for downstream services
+- [ ] Audit logging for sensitive operations
+
+### Recovery ✓
+
+- [ ] Rollback procedures documented
+- [ ] Compensating actions for sagas
+- [ ] Runbooks for common incidents
+- [ ] On-call rotation established
+- [ ] Incident response tested
+
+---
+
+## The Five Questions
+
+Before every release, ask:
+
+1. **Deterministic?** Same input, same output?
+2. **Idempotent?** Safe to retry?
+3. **Observable?** Can we debug it?
+4. **Protected?** Guardrails in place?
+5. **Recoverable?** Can we roll back?
+
+---
+
+## Agent Recovery Rules
+
+| Checklist Gap | Risk | Mitigation |
+|---------------|------|------------|
+| Missing idempotency | Duplicate operations | Block release |
+| Missing error types | Agent confusion | Add before release |
+| Missing rate limits | Runaway agents | Enable default limits |
+| Missing tracing | Blind debugging | Accept risk or delay |
+
+---
+
+## Operator Notes
+
+> **Pre-release verification:**
+> - Run full test suite including chaos tests
+> - Verify all checklist items with evidence
+> - Review error catalog for completeness
+> - Test rollback procedure in staging
+> - Confirm on-call coverage
+
+---
+
+**PM:** We're actually doing all of this?
+
+**Dev:** Every time. It's slower at first, but faster than debugging triple-funded loans at 3 AM.
+
+**PM:** Fair point.
+
+**Dev:** You're welcome to join the on-call rotation.
+
+**PM:** I'll stick to the checklists.

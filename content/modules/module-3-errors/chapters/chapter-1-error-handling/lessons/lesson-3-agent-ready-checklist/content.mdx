@@ -1,0 +1,280 @@
+---
+id: "lesson-3-checklist"
+slug: "agent-ready-checklist"
+title: "The Agent-Ready Checklist"
+description: "A 90-day playbook for making your APIs ready for autonomous agents."
+order: 3
+chapterId: "chapter-1-error-handling"
+moduleId: "module-3-errors"
+prerequisites: []
+estimatedMinutes: 10
+tags: ["checklist", "planning", "roadmap"]
+difficulty: "beginner"
+---
+
+# The Agent-Ready Checklist
+
+> **PM:** "I made a checklist of 42 things our API needs before an agent can trust it."  
+> **Dev:** "Can we get to 41 by Friday?"  
+> **PM:** "That's... not how checklists work."
+
+---
+
+## The Five Questions for Leaders
+
+Before diving into implementation, leadership should ask:
+
+| Question | What It Means |
+|----------|---------------|
+| **Are our contracts deterministic?** | Same input → same output, always |
+| **Do we support safe retries?** | Idempotency keys on all writes |
+| **Are our errors machine-friendly?** | RFC 7807 with recovery hints |
+| **Can agents query state?** | Status endpoints, valid transitions |
+| **Do we have guardrails?** | Rate limits, amount caps, human review |
+
+**PM:** If we can't answer "yes" to all five, we're not ready.
+
+**Dev:** Correct. And most legacy APIs fail at least three of these.
+
+---
+
+## The 90-Day Playbook
+
+### Days 1-30: Document and Stabilize
+
+**Goal:** Understand what you have and fix critical gaps.
+
+| Task | Owner | Output |
+|------|-------|--------|
+| Audit top 10 endpoints for agent readiness | Dev | Gap analysis doc |
+| Add OpenAPI 3.2 specs for all endpoints | Dev | Published specs |
+| Implement idempotency on top 3 write endpoints | Dev | Working idempotency |
+| Document error codes and recovery actions | Dev + PM | Error catalog |
+| Set up basic rate limiting | Dev | Rate limit config |
+
+**PM:** Why top 3 endpoints?
+
+**Dev:** Start with the ones agents will call most. For us: loan create, document upload, disbursement.
+
+### Days 31-60: Intelligent Infrastructure
+
+**Goal:** Build the platform capabilities agents need.
+
+| Task | Owner | Output |
+|------|-------|--------|
+| Deploy API gateway with correlation IDs | Platform | Gateway config |
+| Set up distributed tracing | Platform | Tracing dashboard |
+| Implement RFC 7807 across all services | Dev | Error middleware |
+| Add status endpoints for async operations | Dev | Status APIs |
+| Create feature flag system | Platform | Flag service |
+
+**PM:** Why feature flags?
+
+**Dev:** So we can roll out agent-ready features gradually. If something breaks, we flip the flag and rollback instantly.
+
+### Days 61-90: Agent-Ready by Design
+
+**Goal:** Complete the transformation and validate.
+
+| Task | Owner | Output |
+|------|-------|--------|
+| Publish error catalog with recovery hints | Dev + PM | Public docs |
+| Add event streams for state transitions | Dev | Event bus |
+| Train team on agent-ready patterns | Dev Lead | Training sessions |
+| Run pilot with real agent | PM + Dev | Pilot report |
+| Document runbooks for agent incidents | Ops | Runbook docs |
+
+---
+
+## The Complete Checklist
+
+### Contracts
+- [ ] OpenAPI 3.2 spec for every endpoint
+- [ ] All schemas fully defined (no wildcards)
+- [ ] Required fields explicitly marked
+- [ ] Examples provided for all requests/responses
+- [ ] Versioned endpoints (/v1/, /v2/)
+
+### Idempotency
+- [ ] X-Idempotency-Key header on all POSTs
+- [ ] Duplicate detection returns original response
+- [ ] Key expiration after 24-48 hours
+- [ ] Payload mismatch returns 422
+- [ ] Concurrent request handling with locks
+
+### Errors
+- [ ] All errors follow RFC 7807
+- [ ] Type URIs resolve to documentation
+- [ ] Recovery hints in error catalog
+- [ ] 429 includes Retry-After header
+- [ ] No internal details leaked in 5xx
+
+### Observability
+- [ ] X-Request-Id on every request
+- [ ] Structured JSON logging
+- [ ] Distributed tracing enabled
+- [ ] Metrics: latency, errors, retries
+- [ ] Alerts for anomalies
+
+### Guardrails
+- [ ] Rate limits documented and enforced
+- [ ] Amount caps on financial operations
+- [ ] Human review for high-risk actions
+- [ ] Time windows for sensitive operations
+- [ ] State transition validation
+
+### Recovery
+- [ ] Status endpoints for async operations
+- [ ] Event streams for state changes
+- [ ] Rollback procedures documented
+- [ ] Compensating actions for sagas
+- [ ] Incident runbooks ready
+
+---
+
+## Tracking Progress
+
+Create a scorecard:
+
+```
+Agent Readiness Score: 67%
+
+Contracts:      ████████░░  80%
+Idempotency:    ██████░░░░  60%
+Errors:         ███████░░░  70%
+Observability:  ████████░░  80%
+Guardrails:     █████░░░░░  50%
+Recovery:       ██████░░░░  60%
+```
+
+**PM:** Update this weekly?
+
+**Dev:** Yes. And share it with leadership. Nothing motivates like a visible progress bar.
+
+---
+
+## Agent Recovery Rules
+
+| Checklist Gap | Risk Level | Agent Behavior |
+|---------------|------------|----------------|
+| Missing idempotency | 🔴 Critical | Duplicates on retry |
+| Missing error types | 🟡 Medium | Confused retry logic |
+| Missing rate limits | 🔴 Critical | Runaway loops |
+| Missing status endpoints | 🟡 Medium | Blind polling |
+| Missing tracing | 🟢 Low | Hard to debug |
+
+---
+
+## Operator Notes
+
+> **Managing the transformation:**
+> - Track checklist in a shared doc (Notion, Confluence)
+> - Review progress in weekly standup
+> - Celebrate completed milestones
+> - Document lessons learned
+
+**Common traps:**
+- Trying to do everything at once → burnout
+- Skipping idempotency → production incidents
+- No pilot with real agent → surprises at launch
+
+---
+
+## Tests to Add
+
+- [ ] Automated checklist validation in CI
+- [ ] Contract tests for all OpenAPI specs
+- [ ] Idempotency tests for all POST endpoints
+- [ ] Error format tests for all 4xx/5xx responses
+- [ ] Rate limit integration tests
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: Which guardrails are most critical to implement first?**
+
+**A:** Rate limits and idempotency. Rate limits prevent runaway agents from overwhelming your system. Idempotency prevents duplicate operations (like triple-funded loans). These two solve 80% of agent-related incidents.
+
+**Q: How do we prioritize which endpoints to make agent-ready?**
+
+**A:** Start with high-volume, high-risk endpoints:
+1. Financial operations (disbursements, transfers)
+2. State-changing operations (approvals, cancellations)
+3. Frequently-called endpoints (status checks, lookups)
+
+**Q: What if we can't implement everything in 90 days?**
+
+**A:** That's fine. The checklist is a guide, not a deadline. Focus on the critical path: idempotency → error handling → guardrails. Documentation and observability can come later.
+
+**Q: How do we measure success?**
+
+**A:** Track:
+- Agent-related incidents (should drop to near zero)
+- Retry rates (should decrease as idempotency improves)
+- Error resolution time (should decrease with structured errors)
+- Agent success rate (should increase)
+
+**Q: What about legacy APIs we can't change?**
+
+**A:** Use an API gateway as a proxy. Add idempotency keys, rate limits, and error transformation at the gateway layer. You can make legacy APIs agent-ready without touching the backend.
+
+---
+
+## Lab: Implement Rate Limiting
+
+**Objective:** Add rate limiting to a disbursement endpoint with proper error responses.
+
+**Requirements:**
+1. Limit: 10 requests per second per API key
+2. Return 429 Too Many Requests when exceeded
+3. Include `Retry-After` header (seconds to wait)
+4. Track rate limit hits in metrics
+5. Support different limits for different API tiers
+
+**Implementation:**
+```python
+# Use Redis for rate limiting
+def check_rate_limit(api_key: str, endpoint: str) -> RateLimitResult:
+    key = f"rate_limit:{api_key}:{endpoint}"
+    current = redis.incr(key)
+    
+    if current == 1:
+        redis.expire(key, 1)  # 1 second window
+    
+    limit = get_rate_limit_for_key(api_key)  # Could be 10, 100, etc.
+    
+    if current > limit:
+        ttl = redis.ttl(key)
+        return RateLimitResult(
+            allowed=False,
+            retry_after=ttl if ttl > 0 else 1
+        )
+    
+    return RateLimitResult(allowed=True)
+```
+
+**Test Cases:**
+- [ ] 10 requests in 1 second → all succeed
+- [ ] 11th request → 429 with Retry-After
+- [ ] Wait Retry-After seconds → next request succeeds
+- [ ] Different API keys have independent limits
+- [ ] Premium tier has higher limits
+
+**Success Criteria:**
+- [ ] Rate limits enforced correctly
+- [ ] Retry-After header is accurate
+- [ ] Metrics track limit hits
+- [ ] No false positives (legitimate requests blocked)
+
+---
+
+**PM:** 90 days seems fast.
+
+**Dev:** It's aggressive but doable. The key is prioritization. Idempotency on disbursements is worth more than perfect docs on a rarely-used endpoint.
+
+**PM:** And after 90 days?
+
+**Dev:** Then we maintain. Add new endpoints to the checklist. Review guardrails quarterly. Keep the scorecard green.

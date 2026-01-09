@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-orchestration",
+  "slug": "orchestration",
+  "title": "Orchestration",
+  "description": "State machines and workflow patterns.",
+  "order": 1,
+  "moduleId": "module-7-workflow"
+}

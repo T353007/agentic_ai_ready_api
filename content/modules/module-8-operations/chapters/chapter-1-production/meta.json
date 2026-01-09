@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-production",
+  "slug": "production",
+  "title": "Production",
+  "description": "Testing, monitoring, deployment, and the final checklist.",
+  "order": 1,
+  "moduleId": "module-8-operations"
+}

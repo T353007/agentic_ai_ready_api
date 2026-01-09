@@ -1,0 +1,119 @@
+---
+id: "lesson-1-state-machines"
+slug: "state-machines"
+title: "Orchestration and State Machines"
+description: "Model workflows with explicit states and transitions."
+order: 1
+chapterId: "chapter-1-orchestration"
+moduleId: "module-7-workflow"
+prerequisites: []
+estimatedMinutes: 13
+tags: ["workflow", "state-machine", "orchestration"]
+difficulty: "intermediate"
+---
+
+# Orchestration and State Machines
+
+> **PM:** "Our loan process is a choose-your-own-adventure book."  
+> **Dev:** "Let's turn it into a state machine before the agent escapes the dungeon."
+
+---
+
+## Workflows vs State Machines
+
+| Concept | Focus | Example |
+|---------|-------|---------|
+| **Workflow** | Sequence of tasks | Call risk → call fraud → call decision |
+| **State Machine** | Valid states and transitions | SUBMITTED → APPROVED → FUNDED |
+
+**Dev:** Use both together. The workflow orchestrates *what* to do. The state machine ensures *valid* transitions.
+
+---
+
+## Loan State Machine
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│  NEW ──→ SUBMITTED ──→ UNDER_REVIEW ──→ APPROVED ──→ FUNDED │
+│   │          │              │              │                │
+│   │          │              ▼              │                │
+│   │          │         PENDING_REVIEW ─────┤                │
+│   │          │              │              │                │
+│   ▼          ▼              ▼              ▼                │
+│ CANCELLED  DECLINED      DECLINED      CANCELLED            │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+```json
+{
+  "states": {
+    "NEW": {
+      "transitions": {
+        "submit": "SUBMITTED",
+        "cancel": "CANCELLED"
+      }
+    },
+    "SUBMITTED": {
+      "onEnter": ["validateApplication", "checkEligibility"],
+      "transitions": {
+        "startReview": "UNDER_REVIEW",
+        "decline": "DECLINED"
+      }
+    },
+    "UNDER_REVIEW": {
+      "onEnter": ["runRiskScoring", "runFraudCheck"],
+      "transitions": {
+        "approve": "APPROVED",
+        "decline": "DECLINED",
+        "requireReview": "PENDING_REVIEW"
+      }
+    },
+    "APPROVED": {
+      "onEnter": ["generateOffer"],
+      "transitions": {
+        "fund": "FUNDED",
+        "cancel": "CANCELLED"
+      }
+    },
+    "FUNDED": {
+      "terminal": true
+    },
+    "DECLINED": {
+      "terminal": true,
+      "onEnter": ["notifyApplicant"]
+    }
+  }
+}
+```
+
+---
+
+## Agent Recovery Rules
+
+| Current State | Invalid Transition | Agent Action |
+|---------------|-------------------|--------------|
+| FUNDED | Any | Already complete, proceed |
+| DECLINED | approve | Cannot change, report final state |
+| PENDING_REVIEW | approve | Wait for human, poll status |
+| Any | Unknown | Query valid transitions, retry |
+
+---
+
+## Operator Notes
+
+> **Debugging workflow issues:**
+> - Every state transition logged with timestamp
+> - Failed transitions include rejection reason
+> - Human overrides tracked separately
+> - Dashboard: Grafana → Workflow → Transition Funnel
+
+---
+
+## Tests to Add
+
+- [ ] Invalid transitions return 400
+- [ ] Terminal states reject all transitions
+- [ ] State query returns valid next actions
+- [ ] Concurrent transitions handled safely

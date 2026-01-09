@@ -1,0 +1,215 @@
+---
+id: "lesson-1-determinism"
+slug: "determinism"
+title: "Determinism vs Probabilistic Systems"
+description: "Why determinism matters and how to achieve it when using AI components."
+order: 1
+chapterId: "chapter-1-determinism"
+moduleId: "module-2-contracts"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["determinism", "llm", "architecture"]
+difficulty: "intermediate"
+---
+
+# Determinism vs Probabilistic Systems
+
+> **PM:** "Every time I call our credit score endpoint I get a different number."  
+> **Dev:** "Maybe it's secretly playing roulette."  
+> **PM:** "I'm serious. 720, 718, 722. Same borrower, same request, three different scores."  
+> **Dev:** "That's... actually a real problem. Let me explain why."
+
+---
+
+## What Is Determinism?
+
+**Dev:** Determinism means: same input + same state = same output. Every time.
+
+```python
+# DETERMINISTIC: Always returns the same result
+def add(a: int, b: int) -> int:
+    return a + b
+
+add(2, 3)  # Always 5
+add(2, 3)  # Always 5
+add(2, 3)  # Always 5
+```
+
+**PM:** That seems... obvious?
+
+**Dev:** Compare it to an LLM call:
+
+```python
+# NON-DETERMINISTIC: Different each time
+def summarize(text: str) -> str:
+    response = openai.chat.completions.create(
+        model="gpt-4",
+        messages=[{"role": "user", "content": f"Summarize: {text}"}],
+        temperature=0.7  # Randomness!
+    )
+    return response.choices[0].message.content
+
+summarize("The loan was approved.")  # "Loan approved."
+summarize("The loan was approved.")  # "The loan received approval."
+summarize("The loan was approved.")  # "Approval granted for the loan."
+```
+
+**PM:** So LLMs are inherently non-deterministic?
+
+**Dev:** Yes, by design. Temperature controls randomness. Even at `temperature=0`, there's variation.
+
+---
+
+## Why Agents Need Determinism
+
+**PM:** Why does this matter for agents?
+
+**Dev:** Because agents make decisions based on API responses. If the response changes randomly, the agent's behavior becomes unpredictable.
+
+```
+Agent: GET /credit-score/123 → 720 → "Approve loan"
+Agent: GET /credit-score/123 → 685 → "Decline loan"  
+Agent: GET /credit-score/123 → 720 → "Approve loan"
+```
+
+**PM:** That's chaos.
+
+**Dev:** It gets worse. Agents retry on failure. If the response is different each time:
+
+1. First call: Score 720 → approve
+2. Timeout, retry
+3. Second call: Score 685 → decline
+4. Agent is confused: Was it approved or declined?
+
+---
+
+## Sources of Non-Determinism
+
+| Source | Example | Fix |
+|--------|---------|-----|
+| **Randomness in code** | `random.choice()` | Use seeded random or remove |
+| **Current timestamp** | `datetime.now()` | Accept timestamp as parameter |
+| **External API calls** | LLM, third-party services | Cache or version results |
+| **Race conditions** | Concurrent writes | Use locking or idempotency |
+| **Floating point** | `0.1 + 0.2 != 0.3` | Use decimals for money |
+| **Database defaults** | Auto-incrementing IDs | Return consistent IDs |
+
+**PM:** So our credit score endpoint is probably calling an external service?
+
+**Dev:** Right. The score comes from a bureau that recalculates based on current data. Every call might be slightly different.
+
+---
+
+## Making Non-Deterministic Things Deterministic
+
+**Dev:** The pattern is: wrap probabilistic components with deterministic scaffolding.
+
+### Pattern 1: Snapshot and Cache
+
+```python
+# Instead of calling the bureau every time...
+def get_credit_score(borrower_id: str) -> dict:
+    score = bureau_api.get_score(borrower_id)  # Non-deterministic!
+    return {"score": score}
+
+# ...snapshot the result
+def get_credit_score(borrower_id: str, as_of: str = None) -> dict:
+    if as_of:
+        # Return cached score from that date
+        return cache.get(f"score:{borrower_id}:{as_of}")
+    
+    # Get fresh score and cache it
+    score = bureau_api.get_score(borrower_id)
+    today = date.today().isoformat()
+    cache.set(f"score:{borrower_id}:{today}", score, ttl=86400)
+    
+    return {"score": score, "as_of": today}
+```
+
+**PM:** So the agent calls with `as_of=2024-01-15` and always gets the same score?
+
+**Dev:** Exactly. The fresh call is non-deterministic, but querying a snapshot is deterministic.
+
+### Pattern 2: Validate Before Acting
+
+```python
+# For LLM outputs, validate before using
+def classify_document(doc: bytes) -> str:
+    # LLM might return anything
+    raw_classification = llm.classify(doc)
+    
+    # Validate against known categories
+    valid_categories = ["PAY_STUB", "TAX_FORM", "BANK_STATEMENT", "UNKNOWN"]
+    
+    if raw_classification in valid_categories:
+        return raw_classification
+    return "UNKNOWN"  # Deterministic fallback
+```
+
+### Pattern 3: Deterministic Business Logic
+
+```python
+# Keep business rules deterministic
+def calculate_eligibility(score: int, income: float, debt: float) -> dict:
+    """Pure function - no external calls, no randomness."""
+    dti = debt / income if income > 0 else float('inf')
+    
+    eligible = score >= 680 and dti <= 0.43
+    
+    return {
+        "eligible": eligible,
+        "score": score,
+        "dti": round(dti, 2),
+        "reason": None if eligible else "DTI too high" if dti > 0.43 else "Score too low"
+    }
+```
+
+**PM:** So isolate the non-deterministic parts and make everything else pure?
+
+**Dev:** That's the pattern. Non-deterministic at the edges, deterministic in the core.
+
+---
+
+## Agent Recovery Rules
+
+| Scenario | Agent Action |
+|----------|--------------|
+| Response includes `as_of` or version | Store version, use for subsequent calls |
+| Response varies unexpectedly | Retry once, if still different, escalate |
+| No caching/versioning available | Treat as non-deterministic, add safety margins |
+| LLM-generated field | Validate against schema before using |
+
+---
+
+## Operator Notes
+
+> **Debugging non-determinism:**
+> - Add logging for external API responses
+> - Track cache hit/miss rates
+> - Compare responses for same input over time
+> - Dashboard: Grafana → API → Response Variance
+
+**Common traps:**
+- Caching without TTL → stale data forever
+- Not logging the external response → can't debug
+- LLM at temperature=0 still varies → don't assume determinism
+
+---
+
+## Tests to Add
+
+- [ ] Same input returns same output (for cacheable endpoints)
+- [ ] `as_of` parameter returns historical snapshot
+- [ ] Invalid LLM outputs are handled gracefully
+- [ ] Business logic functions have no side effects
+- [ ] Floating point money calculations use Decimal
+
+---
+
+**PM:** So we need to fix that credit score endpoint.
+
+**Dev:** Add caching with an `as_of` parameter. The agent requests a fresh score once, stores the date, and uses that date for all subsequent calls in the workflow.
+
+**PM:** And if the underlying data changes?
+
+**Dev:** The agent explicitly requests a new snapshot. Determinism doesn't mean "frozen forever"—it means "predictable for the same query."

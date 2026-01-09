@@ -1,0 +1,86 @@
+---
+id: "lesson-1-signals"
+slug: "signals"
+title: "Fraud Signals and Detection"
+description: "Detect document fraud and behavioral anomalies."
+order: 1
+chapterId: "chapter-1-detection"
+moduleId: "module-5-fraud"
+prerequisites: []
+estimatedMinutes: 11
+tags: ["fraud", "detection", "signals"]
+difficulty: "intermediate"
+---
+
+# Fraud Signals and Detection
+
+> **PM:** "The borrower's pay stub font is Comic Sans. Should we be worried?"  
+> **Dev:** "Only if they also submit a diploma from Hogwarts."
+
+---
+
+## Document Fraud Signals
+
+| Signal | Detection Method | Risk Level |
+|--------|------------------|------------|
+| Inconsistent fonts | Font analysis | High |
+| Pixel manipulation | Image forensics | High |
+| Metadata mismatch | EXIF analysis | Medium |
+| Template patterns | ML classification | Medium |
+| Misaligned text | Layout analysis | Low |
+
+```python
+def analyze_document_fraud(doc_id: str) -> FraudAnalysis:
+    signals = []
+    
+    # Font consistency check
+    fonts = extract_fonts(doc_id)
+    if len(set(fonts)) > 3:
+        signals.append({"type": "inconsistent_fonts", "score": 0.7})
+    
+    # Metadata check
+    metadata = extract_metadata(doc_id)
+    if metadata.creation_date > metadata.modification_date:
+        signals.append({"type": "metadata_anomaly", "score": 0.8})
+    
+    # ML forgery detection
+    forgery_score = ml_model.predict_forgery(doc_id)
+    if forgery_score > 0.5:
+        signals.append({"type": "ml_forgery_detection", "score": forgery_score})
+    
+    return FraudAnalysis(
+        signals=signals,
+        overall_score=aggregate_scores(signals),
+        recommendation="REVIEW" if overall_score > 0.6 else "PASS"
+    )
+```
+
+---
+
+## Agent Recovery Rules
+
+| Fraud Score | Agent Action |
+|-------------|--------------|
+| 0.0 - 0.3 | Proceed with workflow |
+| 0.3 - 0.6 | Request additional verification |
+| 0.6 - 0.8 | Escalate to human review |
+| 0.8 - 1.0 | Reject and flag account |
+
+---
+
+## Operator Notes
+
+> **Investigating fraud alerts:**
+> - View all signals that contributed to score
+> - Check document images in fraud dashboard
+> - Compare with known good documents from same source
+> - Log decision rationale for audits
+
+---
+
+## Tests to Add
+
+- [ ] Known forged documents score > 0.7
+- [ ] Legitimate documents score < 0.3
+- [ ] All signals include score and type
+- [ ] Aggregate score matches expected formula

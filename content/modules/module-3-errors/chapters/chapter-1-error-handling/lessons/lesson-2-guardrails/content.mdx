@@ -1,0 +1,230 @@
+---
+id: "lesson-2-guardrails"
+slug: "guardrails"
+title: "Guardrails and Rate Limits"
+description: "Protect your APIs from runaway agents with rate limits, amount caps, and safety checks."
+order: 2
+chapterId: "chapter-1-error-handling"
+moduleId: "module-3-errors"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["guardrails", "rate-limits", "safety"]
+difficulty: "intermediate"
+---
+
+# Guardrails and Rate Limits
+
+> **PM:** "The agent made 50,000 API calls in one minute."  
+> **Dev:** "It was very motivated."  
+> **PM:** "It was a while loop with no sleep."  
+> **Dev:** "Ah. That's less impressive."
+
+---
+
+## Why Guardrails?
+
+**Dev:** Agents don't have intuition. A human would think "maybe I shouldn't retry this 10,000 times." An agent just... keeps going.
+
+**PM:** So we need to protect ourselves from well-meaning but aggressive agents?
+
+**Dev:** And from buggy agents, malicious agents, and agents that get stuck in loops. Guardrails are safety nets.
+
+---
+
+## Types of Guardrails
+
+### 1. Rate Limits
+
+```yaml
+# Rate limit configuration
+rate_limits:
+  default:
+    requests_per_second: 10
+    requests_per_day: 10000
+  
+  # Higher limits for trusted agents
+  premium_tier:
+    requests_per_second: 100
+    requests_per_day: 100000
+  
+  # Stricter limits for sensitive endpoints
+  /disbursements:
+    requests_per_second: 1
+    requests_per_day: 100
+```
+
+**PM:** One disbursement per second seems slow.
+
+**Dev:** That's intentional. Disbursements move real money. We want time to detect problems.
+
+### 2. Amount Caps
+
+```python
+def validate_disbursement(request):
+    # Per-transaction limit
+    if request.amount > 100000:
+        return error(400, "Amount exceeds single transaction limit of $100,000")
+    
+    # Daily aggregate limit per borrower
+    today_total = get_daily_disbursements(request.borrower_id)
+    if today_total + request.amount > 500000:
+        return error(400, "Would exceed daily limit of $500,000")
+    
+    # Monthly aggregate limit
+    month_total = get_monthly_disbursements(request.borrower_id)
+    if month_total + request.amount > 2000000:
+        return error(400, "Would exceed monthly limit of $2,000,000")
+```
+
+### 3. Risk Thresholds
+
+```python
+def check_risk_threshold(application):
+    if application.amount > 50000:
+        # Large loans require human review
+        return {"requires_review": True, "reason": "Amount exceeds auto-approval threshold"}
+    
+    if application.fraud_score > 0.5:
+        # High fraud risk requires human review
+        return {"requires_review": True, "reason": "Elevated fraud risk"}
+    
+    return {"requires_review": False}
+```
+
+### 4. Time Windows
+
+```python
+def validate_business_hours(request):
+    now = datetime.now(timezone.utc)
+    
+    # No disbursements on weekends
+    if now.weekday() >= 5:
+        return error(403, "Disbursements not allowed on weekends")
+    
+    # No disbursements outside business hours (9 AM - 5 PM ET)
+    et_hour = now.astimezone(ET).hour
+    if et_hour < 9 or et_hour >= 17:
+        return error(403, "Disbursements only allowed 9 AM - 5 PM ET")
+```
+
+### 5. Context Checks
+
+```python
+def validate_workflow_state(loan_id, action):
+    loan = get_loan(loan_id)
+    
+    valid_transitions = {
+        "SUBMITTED": ["START_REVIEW", "CANCEL"],
+        "UNDER_REVIEW": ["APPROVE", "DECLINE", "REQUEST_DOCS"],
+        "APPROVED": ["DISBURSE", "CANCEL"],
+        "FUNDED": []  # Terminal state
+    }
+    
+    if action not in valid_transitions.get(loan.status, []):
+        return error(400, f"Cannot {action} a loan in {loan.status} state")
+```
+
+---
+
+## Rate Limit Response Format
+
+When rate limited, return 429 with `Retry-After`:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 30
+Content-Type: application/problem+json
+
+{
+  "type": "https://api.meridian.com/errors/rate-limit-exceeded",
+  "title": "Rate Limit Exceeded",
+  "status": 429,
+  "detail": "You have exceeded 10 requests per second. Try again in 30 seconds.",
+  "instance": "/disbursements"
+}
+```
+
+**PM:** The agent knows exactly how long to wait?
+
+**Dev:** Yes. `Retry-After` tells it the seconds to sleep. No guessing.
+
+---
+
+## Multi-Layer Enforcement
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    API Gateway                      │
+│  • Rate limits (requests/second)                    │
+│  • Authentication                                   │
+│  • Basic validation                                 │
+└─────────────────────────────────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────────┐
+│                   Orchestrator                      │
+│  • Workflow state validation                        │
+│  • Cross-service coordination                       │
+│  • Saga management                                  │
+└─────────────────────────────────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────────┐
+│                 Business Service                    │
+│  • Amount limits                                    │
+│  • Risk thresholds                                  │
+│  • Domain-specific rules                            │
+└─────────────────────────────────────────────────────┘
+```
+
+**PM:** Why three layers?
+
+**Dev:** Defense in depth. Gateway catches floods. Orchestrator catches workflow violations. Service catches domain violations. If one layer fails, others still protect us.
+
+---
+
+## Agent Recovery Rules
+
+| Guardrail | Response | Agent Action |
+|-----------|----------|--------------|
+| Rate limit | 429 + Retry-After | Sleep for Retry-After, retry |
+| Amount cap | 400 | Split into smaller transactions or escalate |
+| Risk threshold | 403 | Notify human, wait for override |
+| Time window | 403 | Schedule for valid time window |
+| Invalid state | 400 | Query valid transitions, adjust |
+
+---
+
+## Operator Notes
+
+> **Monitoring guardrails:**
+> - Dashboard: Grafana → API Gateway → Rate Limit Hits
+> - Alert on sustained rate limit violations (possible attack)
+> - Track which agents hit guardrails most often
+> - Review amount cap rejections weekly
+
+**Common traps:**
+- Rate limit too low → legitimate agents blocked
+- Rate limit too high → runaway agents cause damage
+- No Retry-After → agents guess and make it worse
+- Inconsistent limits across services → confusing errors
+
+---
+
+## Tests to Add
+
+- [ ] Rate limit returns 429 with Retry-After header
+- [ ] Amount cap returns 400 with clear limit in detail
+- [ ] Time window returns 403 with valid hours in detail
+- [ ] State validation returns 400 with valid transitions
+- [ ] Multi-layer enforcement catches violations at each layer
+
+---
+
+**PM:** How do we tune these limits?
+
+**Dev:** Start conservative, monitor, and adjust. Better to be too strict and loosen than too loose and have an incident.
+
+**PM:** The agent ops team will love this.
+
+**Dev:** The agent ops team will love not being paged at 3 AM because an agent funded a million dollars of loans in a loop.

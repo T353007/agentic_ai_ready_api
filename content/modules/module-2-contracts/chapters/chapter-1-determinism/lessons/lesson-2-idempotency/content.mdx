@@ -1,0 +1,261 @@
+---
+id: "lesson-2-idempotency"
+slug: "idempotency"
+title: "Idempotency Patterns"
+description: "Make write operations safe to retry without causing duplicates."
+order: 2
+chapterId: "chapter-1-determinism"
+moduleId: "module-2-contracts"
+prerequisites: []
+estimatedMinutes: 14
+tags: ["idempotency", "retry", "post", "put"]
+difficulty: "intermediate"
+---
+
+# Idempotency Patterns
+
+> **PM:** "When I call your API twice with the same payload, sometimes it funds two loans. What does your spec say?"  
+> **Dev:** "Our spec says nothing and sometimes nothing is what you get."  
+> **PM:** "That's... terrifyingly accurate."
+
+---
+
+## What Is Idempotency?
+
+**Dev:** Idempotent means: doing something twice has the same effect as doing it once.
+
+| Method | Naturally Idempotent? | Why |
+|--------|----------------------|-----|
+| GET | ✅ Yes | Just reads data |
+| PUT | ✅ Yes | Replaces entire resource |
+| DELETE | ✅ Yes | Deleting twice = still deleted |
+| HEAD | ✅ Yes | Just reads headers |
+| POST | ❌ No | Creates new resource each time |
+| PATCH | ❌ No | Partial update, depends on current state |
+
+**PM:** So our `POST /disbursements` is the problem.
+
+**Dev:** Exactly. POST creates a new thing. Call it twice, get two things. That's by design.
+
+---
+
+## Idempotency Keys
+
+**PM:** How do we make POST idempotent?
+
+**Dev:** Idempotency keys. The client sends a unique identifier with the request. The server stores the response and returns it for duplicates.
+
+```http
+POST /disbursements HTTP/1.1
+Content-Type: application/json
+X-Idempotency-Key: loan-123-disburse-1704067200
+
+{
+  "loanId": "loan-123",
+  "amount": 10000.00
+}
+```
+
+**Dev:** Here's what the server does:
+
+```python
+def create_disbursement(request):
+    idem_key = request.headers.get("X-Idempotency-Key")
+    
+    if not idem_key:
+        return error_response(400, "Missing X-Idempotency-Key")
+    
+    # Check if we've seen this key before
+    cached = idempotency_store.get(idem_key)
+    if cached:
+        # Same key, same payload? Return cached response
+        if cached["request_hash"] == hash(request.body):
+            return cached["response"]
+        else:
+            # Same key, different payload? That's a bug
+            return error_response(422, "Payload mismatch for idempotency key")
+    
+    # First time seeing this key - process normally
+    disbursement = process_disbursement(request.body)
+    response = success_response(201, disbursement)
+    
+    # Cache for future duplicates
+    idempotency_store.set(idem_key, {
+        "request_hash": hash(request.body),
+        "response": response,
+        "created_at": now()
+    }, ttl=48*3600)  # 48 hour expiry
+    
+    return response
+```
+
+**PM:** So the second call just returns the cached response?
+
+**Dev:** Right. The agent doesn't even know if it's the first call or a retry. Same response either way.
+
+---
+
+## Key Design Patterns
+
+### Pattern 1: Client-Generated Keys
+
+```python
+# Good: Unique to the logical operation
+key = f"{loan_id}-disburse-{timestamp}"
+key = f"user-{user_id}-order-{order_id}"
+
+# Bad: Random UUIDs (can't detect retries)
+key = str(uuid.uuid4())  # Different every call!
+
+# Bad: Too broad (causes false collisions)
+key = f"user-{user_id}"  # Same for all operations
+```
+
+**PM:** What if the agent generates a new key for each retry?
+
+**Dev:** Then we can't detect duplicates. The key must be stable across retries but unique per logical operation.
+
+### Pattern 2: PUT for Natural Idempotency
+
+```python
+# Instead of POST to create...
+POST /loans HTTP/1.1
+{"borrower_id": "456", "amount": 10000}
+
+# ...use PUT with client-chosen ID
+PUT /loans/loan-123 HTTP/1.1
+{"borrower_id": "456", "amount": 10000}
+```
+
+**PM:** What's the difference?
+
+**Dev:** PUT says "make this resource look like this." Calling it twice puts the resource in the same state both times. No idempotency key needed.
+
+### Pattern 3: Conditional Requests
+
+```python
+# Only update if nothing changed since we last read
+PUT /loans/loan-123 HTTP/1.1
+If-Match: "etag-abc123"
+
+{"status": "APPROVED"}
+
+# If someone else modified it, we get 412 Precondition Failed
+```
+
+---
+
+## Handling Edge Cases
+
+### Mismatched Payloads
+
+**PM:** What if the agent sends the same key but different data?
+
+**Dev:** That's a bug on the client side. Return 422:
+
+```json
+{
+  "type": "https://api.meridian.com/errors/idempotency-mismatch",
+  "title": "Idempotency Key Mismatch",
+  "status": 422,
+  "detail": "Request body differs from original request with this key",
+  "instance": "/disbursements"
+}
+```
+
+### Concurrent Requests
+
+**PM:** What if two requests with the same key arrive at the exact same time?
+
+**Dev:** Use locking:
+
+```python
+def create_disbursement(request):
+    idem_key = request.headers["X-Idempotency-Key"]
+    
+    # Try to acquire lock
+    lock = redis.lock(f"idem:{idem_key}", timeout=30)
+    if not lock.acquire(blocking=True, blocking_timeout=5):
+        return error_response(503, "Request in progress, retry later")
+    
+    try:
+        # Check cache, process, etc.
+        ...
+    finally:
+        lock.release()
+```
+
+### Key Expiration
+
+**PM:** How long do we keep idempotency keys?
+
+**Dev:** 24-48 hours is typical. Long enough for retries, short enough to not fill your database.
+
+```python
+# After 48 hours, same key = new request
+idempotency_store.set(key, response, ttl=48*3600)
+```
+
+---
+
+## Agent Recovery Rules
+
+| Response | Meaning | Agent Action |
+|----------|---------|--------------|
+| 201 Created | Success | Store key-response mapping, proceed |
+| 409 Conflict | Duplicate (some APIs) | Parse existing resource, proceed |
+| 200 OK (with same response) | Idempotent retry | Use response as if first call |
+| 422 Payload Mismatch | Agent bug | Generate new key, fix payload |
+| 503 Lock Contention | Concurrent request | Wait 1s, retry with same key |
+
+---
+
+## Operator Notes
+
+> **Debugging idempotency issues:**
+> - Log both the idempotency key and request hash
+> - Track key reuse patterns (normal retries vs suspicious)
+> - Monitor cache hit rate for idempotency store
+> - Alert on high 422 (mismatch) rates
+
+**Common traps:**
+- Storing only the key, not the response → can't return cached result
+- TTL too short → retries after expiry create duplicates
+- Hashing request body wrong → false mismatches on equivalent JSON
+
+---
+
+## Tests to Add
+
+- [ ] POST without key returns 400
+- [ ] POST with key, then same POST returns identical 201
+- [ ] POST with same key, different body returns 422
+- [ ] Concurrent POSTs with same key don't create duplicates
+- [ ] Key expiration allows new request after TTL
+
+---
+
+## Implementation Checklist
+
+```python
+# Idempotency store interface
+class IdempotencyStore:
+    def get(self, key: str) -> Optional[CachedResponse]:
+        """Return cached response or None."""
+        
+    def set(self, key: str, response: CachedResponse, ttl: int):
+        """Store response with TTL."""
+        
+    def lock(self, key: str, timeout: int) -> Lock:
+        """Acquire distributed lock for concurrent requests."""
+```
+
+**PM:** This seems like a lot of work.
+
+**Dev:** It's a one-time setup. Once you have the idempotency middleware, every endpoint can use it.
+
+**PM:** And no more triple-funded loans?
+
+**Dev:** Not from retries. The agent can send the same request 100 times and only one disbursement happens.
+
+**PM:** Finally.

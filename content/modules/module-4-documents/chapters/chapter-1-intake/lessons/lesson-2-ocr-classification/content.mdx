@@ -1,0 +1,237 @@
+---
+id: "lesson-2-ocr"
+slug: "ocr-classification"
+title: "OCR and Classification"
+description: "Extract text from documents and classify them by type."
+order: 2
+chapterId: "chapter-1-intake"
+moduleId: "module-4-documents"
+prerequisites: []
+estimatedMinutes: 11
+tags: ["ocr", "classification", "ml"]
+difficulty: "intermediate"
+---
+
+# OCR and Classification
+
+> **PM:** "Our OCR thinks a W-2 is a barcode."  
+> **Dev:** "To be fair, the borrower's handwriting looks like a seismograph."  
+> **PM:** "Can we do better?"  
+> **Dev:** "Yes. With preprocessing, better models, and validation."
+
+---
+
+## OCR Pipeline
+
+```
+┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐
+│  Raw Image  │ →  │ Preprocess  │ →  │   OCR       │ →  │ Postprocess │
+└─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘
+                         │                  │                  │
+                    • Deskew           • Tesseract        • Spell check
+                    • Denoise          • Cloud Vision     • Format fix
+                    • Binarize         • LayoutLM         • Confidence
+```
+
+### Preprocessing
+
+```python
+def preprocess_for_ocr(image: bytes) -> bytes:
+    img = Image.open(BytesIO(image))
+    
+    # Convert to grayscale
+    img = img.convert('L')
+    
+    # Deskew (straighten rotated scans)
+    img = deskew(img)
+    
+    # Denoise (remove scanner artifacts)
+    img = cv2.fastNlMeansDenoising(np.array(img))
+    
+    # Binarize (black text on white background)
+    img = cv2.adaptiveThreshold(
+        img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+        cv2.THRESH_BINARY, 11, 2
+    )
+    
+    return img
+```
+
+### OCR with Confidence
+
+```python
+def extract_text(image: bytes) -> OCRResult:
+    preprocessed = preprocess_for_ocr(image)
+    
+    # Run OCR
+    result = pytesseract.image_to_data(
+        preprocessed, 
+        output_type=pytesseract.Output.DICT
+    )
+    
+    # Extract with confidence scores
+    words = []
+    for i, text in enumerate(result['text']):
+        if text.strip():
+            words.append({
+                'text': text,
+                'confidence': result['conf'][i],
+                'bbox': {
+                    'x': result['left'][i],
+                    'y': result['top'][i],
+                    'width': result['width'][i],
+                    'height': result['height'][i]
+                }
+            })
+    
+    return OCRResult(
+        words=words,
+        full_text=' '.join(w['text'] for w in words),
+        avg_confidence=sum(w['confidence'] for w in words) / len(words)
+    )
+```
+
+---
+
+## Document Classification
+
+**PM:** How do we know if it's a pay stub vs a tax form?
+
+**Dev:** Train a classifier on document layout and content.
+
+```python
+def classify_document(doc_id: str) -> Classification:
+    # Get extracted text and layout
+    ocr_result = get_ocr_result(doc_id)
+    image = get_normalized_image(doc_id)
+    
+    # Run classifier (LayoutLM or similar)
+    prediction = classifier.predict(
+        image=image,
+        text=ocr_result.full_text
+    )
+    
+    # Validate against known categories
+    valid_categories = [
+        "PAY_STUB", "W2", "TAX_RETURN", 
+        "BANK_STATEMENT", "UTILITY_BILL", 
+        "ID_DOCUMENT", "UNKNOWN"
+    ]
+    
+    category = prediction.label if prediction.label in valid_categories else "UNKNOWN"
+    
+    return Classification(
+        category=category,
+        confidence=prediction.confidence,
+        model_version="layoutlm-v3.1"
+    )
+```
+
+### Handling Low Confidence
+
+```python
+def process_classification(doc_id: str) -> dict:
+    classification = classify_document(doc_id)
+    
+    if classification.confidence < 0.7:
+        # Low confidence - flag for human review
+        return {
+            "status": "NEEDS_REVIEW",
+            "predicted_category": classification.category,
+            "confidence": classification.confidence,
+            "reason": "Classification confidence below threshold"
+        }
+    
+    if classification.category == "UNKNOWN":
+        # Unrecognized document type
+        return {
+            "status": "UNSUPPORTED",
+            "reason": "Document type not recognized"
+        }
+    
+    return {
+        "status": "CLASSIFIED",
+        "category": classification.category,
+        "confidence": classification.confidence
+    }
+```
+
+---
+
+## Field Detection
+
+Once classified, extract specific fields:
+
+```python
+def extract_fields(doc_id: str, category: str) -> dict:
+    ocr_result = get_ocr_result(doc_id)
+    
+    # Field patterns by document type
+    patterns = {
+        "PAY_STUB": {
+            "employer_name": r"Employer:\s*(.+)",
+            "gross_pay": r"Gross Pay[:\s]*\$?([\d,]+\.?\d*)",
+            "net_pay": r"Net Pay[:\s]*\$?([\d,]+\.?\d*)",
+            "pay_period": r"Pay Period[:\s]*(.+)"
+        },
+        "W2": {
+            "employer_ein": r"Employer.+EIN[:\s]*(\d{2}-\d{7})",
+            "wages": r"Wages.+tips[:\s]*\$?([\d,]+\.?\d*)",
+            "federal_tax": r"Federal.+withheld[:\s]*\$?([\d,]+\.?\d*)"
+        }
+    }
+    
+    fields = {}
+    for field_name, pattern in patterns.get(category, {}).items():
+        match = re.search(pattern, ocr_result.full_text, re.IGNORECASE)
+        if match:
+            fields[field_name] = {
+                "value": match.group(1).strip(),
+                "confidence": "high" if ocr_result.avg_confidence > 80 else "medium"
+            }
+    
+    return fields
+```
+
+---
+
+## Agent Recovery Rules
+
+| Scenario | Response | Agent Action |
+|----------|----------|--------------|
+| OCR confidence < 50% | 422 + reason | Request clearer image |
+| Classification UNKNOWN | 400 + supported types | Check document type |
+| Classification NEEDS_REVIEW | 202 + poll URL | Wait for human review |
+| Missing required fields | 422 + missing list | Provide different document |
+
+---
+
+## Operator Notes
+
+> **Debugging OCR issues:**
+> - View original and preprocessed images side by side
+> - Check confidence scores per word
+> - Compare extracted text with expected patterns
+> - Dashboard: Grafana → Document Service → OCR Quality
+
+**Common traps:**
+- Low resolution images → poor OCR
+- Handwritten documents → need specialized model
+- Non-English documents → need language-specific OCR
+- Photos of screens → reflection/glare issues
+
+---
+
+## Tests to Add
+
+- [ ] OCR returns confidence scores for all words
+- [ ] Classification handles all supported document types
+- [ ] Low confidence triggers review workflow
+- [ ] Field extraction validates against expected formats
+- [ ] Preprocessing improves OCR accuracy on test set
+
+---
+
+**PM:** What about tables in documents?
+
+**Dev:** That's the next lesson. Tables need special handling because OCR doesn't understand structure—it just sees text.

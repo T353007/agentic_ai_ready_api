@@ -1,0 +1,15 @@
+{
+  "id": "module-1-welcome",
+  "slug": "welcome",
+  "title": "Welcome & Overview",
+  "description": "What are agent-ready APIs? Meet PM and Dev at Meridian Fintech as they figure out why AI agents keep breaking their endpoints.",
+  "order": 1,
+  "estimatedHours": 0.5,
+  "prerequisites": [],
+  "learningObjectives": [
+    "Understand what makes an API agent-ready vs agent-hostile",
+    "Learn the PM/Dev dialogue format used throughout this course",
+    "Identify the five pillars of agent-ready design",
+    "Recognize common failures when agents call human-designed APIs"
+  ]
+}

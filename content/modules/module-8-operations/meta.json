@@ -1,0 +1,15 @@
+{
+  "id": "module-8-operations",
+  "slug": "operations",
+  "title": "Operations & Shipping",
+  "description": "Test, monitor, deploy, and maintain agent-ready APIs in production.",
+  "order": 8,
+  "estimatedHours": 0.8,
+  "prerequisites": ["module-7-workflow"],
+  "learningObjectives": [
+    "Test idempotency and determinism systematically",
+    "Build observability for agentic systems",
+    "Deploy with versioning and feature flags",
+    "Use the production readiness checklist"
+  ]
+}

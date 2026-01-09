@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-detection",
+  "slug": "detection",
+  "title": "Fraud Detection",
+  "description": "Signals, verification, and scoring.",
+  "order": 1,
+  "moduleId": "module-5-fraud"
+}

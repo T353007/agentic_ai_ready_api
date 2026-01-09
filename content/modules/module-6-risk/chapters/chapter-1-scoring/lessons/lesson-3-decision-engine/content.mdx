@@ -1,0 +1,477 @@
+---
+id: "lesson-3-decisions"
+slug: "decision-engine"
+title: "Decision Engine"
+description: "Build an underwriting decision engine that combines risk, fraud, and capacity."
+order: 3
+chapterId: "chapter-1-scoring"
+moduleId: "module-6-risk"
+prerequisites: []
+estimatedMinutes: 14
+tags: ["decisions", "underwriting", "rules-engine"]
+difficulty: "advanced"
+---
+
+# Decision Engine
+
+> **PM:** "So we have credit risk, fraud score, KYC status, and capacity analysis. Now what?"  
+> **Dev:** "Now we combine them into a single decision: approve, decline, or review."  
+> **PM:** "Can't we just make a rule: 'If everything is green, approve'?"  
+> **Dev:** "We could. But real underwriting is more nuanced. Sometimes low credit risk offsets high DTI. Sometimes a fraud flag is a false positive. That's what a decision engine is for."
+
+---
+
+## Decision Engine Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Decision Engine                            │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  Inputs:                                                        │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐         │
+│  │  Credit  │  │  Fraud   │  │   KYC    │  │ Capacity │         │
+│  │   Risk   │  │  Score   │  │  Status  │  │ Analysis │         │
+│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘         │
+│       │             │             │             │               │
+│       └─────────────┴──────┬──────┴─────────────┘               │
+│                            │                                    │
+│                            ▼                                    │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Rule Engine                           │   │
+│  │  • Hard rules (blockers)                                 │   │
+│  │  • Soft rules (adjust score)                             │   │
+│  │  • Policy rules (escalation)                             │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                            │                                    │
+│                            ▼                                    │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Score Card                            │   │
+│  │  • Weighted combination                                  │   │
+│  │  • Threshold application                                 │   │
+│  │  • Policy overlays                                       │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                            │                                    │
+│                            ▼                                    │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │                    Decision + Reasoning                  │   │
+│  │  APPROVE | DECLINE | MANUAL_REVIEW                       │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Rule Types
+
+### Hard Rules (Blockers)
+
+```python
+def check_hard_rules(context: UnderwritingContext) -> RuleResult:
+    """Rules that cause immediate decline or hold."""
+    
+    hard_rules = [
+        # Regulatory requirements
+        Rule(
+            name="KYC_REQUIRED",
+            condition=lambda c: c.kyc.status != "COMPLETE",
+            action="HOLD",
+            reason="KYC verification not complete"
+        ),
+        Rule(
+            name="SANCTIONS_MATCH",
+            condition=lambda c: c.kyc.sanctions_status == "MATCH",
+            action="DECLINE",
+            reason="Sanctions list match"
+        ),
+        
+        # Fraud rules
+        Rule(
+            name="HIGH_FRAUD_RISK",
+            condition=lambda c: c.fraud.score > 0.85,
+            action="DECLINE",
+            reason="Fraud risk exceeds threshold"
+        ),
+        
+        # Capacity rules
+        Rule(
+            name="NO_VERIFIED_INCOME",
+            condition=lambda c: c.capacity.income.status == "NO_DATA",
+            action="HOLD",
+            reason="Income verification required"
+        ),
+        
+        # Credit rules
+        Rule(
+            name="CREDIT_FREEZE",
+            condition=lambda c: c.credit.bureau_frozen,
+            action="HOLD",
+            reason="Credit bureau file frozen"
+        )
+    ]
+    
+    for rule in hard_rules:
+        if rule.condition(context):
+            return RuleResult(
+                triggered=True,
+                rule=rule.name,
+                action=rule.action,
+                reason=rule.reason
+            )
+    
+    return RuleResult(triggered=False)
+```
+
+### Soft Rules (Score Adjustment)
+
+```python
+def apply_soft_rules(context: UnderwritingContext, base_score: float) -> float:
+    """Rules that adjust the composite score."""
+    
+    adjustments = []
+    
+    # First-time borrower premium
+    if context.applicant.previous_loans == 0:
+        adjustments.append(("FIRST_TIME_BORROWER", -0.05))
+    
+    # Returning customer discount
+    if context.applicant.previous_loans > 2 and context.applicant.default_history == 0:
+        adjustments.append(("LOYAL_CUSTOMER", +0.10))
+    
+    # High DTI penalty
+    if context.capacity.dti.back_end > 0.40:
+        adjustments.append(("HIGH_DTI", -0.15))
+    
+    # Strong income growth bonus
+    if context.capacity.income_growth_yoy > 0.10:
+        adjustments.append(("INCOME_GROWTH", +0.05))
+    
+    # Apply adjustments
+    adjusted_score = base_score
+    for name, adjustment in adjustments:
+        adjusted_score += adjustment
+    
+    # Clamp to valid range
+    return max(0.0, min(1.0, adjusted_score))
+```
+
+### Policy Rules (Escalation)
+
+```python
+def check_policy_rules(context: UnderwritingContext) -> PolicyResult:
+    """Rules that trigger escalation regardless of score."""
+    
+    # High dollar amount
+    if context.loan.amount > 100000:
+        return PolicyResult(
+            escalate=True,
+            reason="Loan amount exceeds auto-approval limit",
+            queue="senior_underwriter"
+        )
+    
+    # New employment
+    if context.capacity.employment_tenure_months < 6:
+        return PolicyResult(
+            escalate=True,
+            reason="Employment tenure less than 6 months",
+            queue="manual_review"
+        )
+    
+    # Exception override request
+    if context.applicant.exception_requested:
+        return PolicyResult(
+            escalate=True,
+            reason="Exception requested by loan officer",
+            queue="exception_committee"
+        )
+    
+    return PolicyResult(escalate=False)
+```
+
+---
+
+## Score Card
+
+```python
+def calculate_composite_score(context: UnderwritingContext) -> CompositeScore:
+    """Calculate weighted composite underwriting score."""
+    
+    components = {
+        "credit": {
+            "score": normalize_credit_score(context.credit.score),
+            "weight": 0.35
+        },
+        "fraud": {
+            "score": 1.0 - context.fraud.score,  # Invert (lower fraud = better)
+            "weight": 0.25
+        },
+        "capacity": {
+            "score": calculate_capacity_score(context.capacity),
+            "weight": 0.30
+        },
+        "collateral": {
+            "score": context.collateral.ltv_score if context.collateral else 0.5,
+            "weight": 0.10
+        }
+    }
+    
+    base_score = sum(c["score"] * c["weight"] for c in components.values())
+    adjusted_score = apply_soft_rules(context, base_score)
+    
+    return CompositeScore(
+        base=round(base_score, 3),
+        adjusted=round(adjusted_score, 3),
+        components=components,
+        adjustments=get_applied_adjustments(context)
+    )
+```
+
+---
+
+## Decision Logic
+
+```python
+def make_decision(context: UnderwritingContext) -> UnderwritingDecision:
+    """Determine final underwriting decision."""
+    
+    # Check hard rules first
+    hard_result = check_hard_rules(context)
+    if hard_result.triggered:
+        return UnderwritingDecision(
+            decision=hard_result.action,
+            reason=hard_result.reason,
+            rule_triggered=hard_result.rule,
+            score=None,
+            requires_human=hard_result.action == "HOLD"
+        )
+    
+    # Calculate composite score
+    score = calculate_composite_score(context)
+    
+    # Check policy rules
+    policy_result = check_policy_rules(context)
+    if policy_result.escalate:
+        return UnderwritingDecision(
+            decision="MANUAL_REVIEW",
+            reason=policy_result.reason,
+            queue=policy_result.queue,
+            score=score,
+            requires_human=True
+        )
+    
+    # Apply thresholds
+    if score.adjusted >= 0.75:
+        decision = "APPROVE"
+        terms = calculate_loan_terms(context, score)
+    elif score.adjusted >= 0.50:
+        decision = "MANUAL_REVIEW"
+        terms = None
+    else:
+        decision = "DECLINE"
+        terms = None
+    
+    return UnderwritingDecision(
+        decision=decision,
+        score=score,
+        terms=terms,
+        reason=generate_reason(decision, score, context),
+        requires_human=decision == "MANUAL_REVIEW"
+    )
+```
+
+---
+
+## API Response
+
+```json
+{
+  "applicationId": "app_123",
+  "decision": "APPROVE",
+  "score": {
+    "base": 0.782,
+    "adjusted": 0.832,
+    "components": {
+      "credit": {"score": 0.85, "weight": 0.35, "contribution": 0.298},
+      "fraud": {"score": 0.92, "weight": 0.25, "contribution": 0.230},
+      "capacity": {"score": 0.73, "weight": 0.30, "contribution": 0.219},
+      "collateral": {"score": 0.35, "weight": 0.10, "contribution": 0.035}
+    },
+    "adjustments": [
+      {"rule": "LOYAL_CUSTOMER", "adjustment": +0.10, "reason": "3 previous loans, no defaults"}
+    ]
+  },
+  "terms": {
+    "approvedAmount": 25000,
+    "interestRate": 8.99,
+    "termMonths": 48,
+    "monthlyPayment": 610.58
+  },
+  "reasoning": "Application approved based on strong credit history (850 FICO), low fraud risk (0.08), and adequate capacity (DTI 0.31)",
+  "validUntil": "2024-01-22T10:30:00Z"
+}
+```
+
+---
+
+## Agent Recovery Rules
+
+| Decision | Agent Action |
+|----------|--------------|
+| APPROVE | Present terms, proceed to acceptance |
+| DECLINE | Log reason, notify applicant |
+| MANUAL_REVIEW | Queue for human, poll status |
+| HOLD | Address blocking issue, retry |
+| ERROR | Check input data, retry |
+
+---
+
+## Operator Notes
+
+> **Debugging decisions:**
+> - Review all input components
+> - Check which rules triggered
+> - Compare score to thresholds
+> - Dashboard: Grafana → Decision Engine → Approval Rates
+
+**Common traps:**
+- Stale cache for credit data
+- Threshold drift without recalibration
+- Missing components treated as zero
+- Policy rules not updated with business changes
+
+---
+
+## Tests to Add
+
+- [ ] Hard rules block before scoring
+- [ ] Soft rules correctly adjust score
+- [ ] Policy rules escalate regardless of score
+- [ ] Composite score matches manual calculation
+- [ ] Decision includes complete reasoning trail
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: How do we balance auto-approval vs manual review?**
+
+**A:** Use score thresholds:
+- High confidence approve/decline → auto
+- Medium confidence → manual review
+- Low confidence → manual review
+
+Adjust thresholds based on business risk tolerance. Financial services tend to be more conservative (more manual review).
+
+**Q: What if hard rules conflict with score-based decisions?**
+
+**A:** Hard rules always win. They're regulatory or safety requirements. If a hard rule blocks approval, don't override it even if the score is perfect.
+
+**Q: How do we handle policy rule escalations?**
+
+**A:** Queue them for human review with priority based on:
+- Loan amount (higher = higher priority)
+- Risk level (higher risk = higher priority)
+- Time sensitivity (time-sensitive = higher priority)
+
+**Q: Can agents query why a decision was made?**
+
+**A:** Yes. Include full reasoning in the response:
+- Score breakdown
+- Rules triggered
+- Policy escalations
+- Next actions
+
+Agents can use this to explain decisions to users or escalate appropriately.
+
+**Q: How do we test decision logic?**
+
+**A:** Use test cases covering:
+- All decision paths (approve, decline, review)
+- Edge cases (boundary scores, missing data)
+- Rule interactions (hard rules + soft rules + policy rules)
+- Historical decisions (should match expected outcomes)
+
+---
+
+## Lab: Build a Decision Engine
+
+**Objective:** Implement an underwriting decision engine that combines risk, fraud, and capacity.
+
+**Requirements:**
+1. Check hard rules first (blockers)
+2. Calculate composite score from multiple factors
+3. Apply soft rules (adjustments)
+4. Check policy rules (escalations)
+5. Return decision with complete reasoning
+
+**Implementation:**
+```python
+def make_underwriting_decision(context: UnderwritingContext) -> Decision:
+    # Step 1: Hard rules (blockers)
+    hard_result = check_hard_rules(context)
+    if hard_result.triggered:
+        return Decision(
+            decision=hard_result.action,
+            reason=hard_result.reason,
+            rule_triggered=hard_result.rule
+        )
+    
+    # Step 2: Calculate composite score
+    score = calculate_composite_score(context)
+    
+    # Step 3: Policy rules (escalations)
+    policy_result = check_policy_rules(context)
+    if policy_result.escalate:
+        return Decision(
+            decision='MANUAL_REVIEW',
+            reason=policy_result.reason,
+            queue=policy_result.queue,
+            score=score
+        )
+    
+    # Step 4: Score-based decision
+    if score.adjusted >= 0.75:
+        return Decision(
+            decision='APPROVE',
+            score=score,
+            terms=calculate_loan_terms(context, score)
+        )
+    elif score.adjusted >= 0.50:
+        return Decision(
+            decision='MANUAL_REVIEW',
+            score=score
+        )
+    else:
+        return Decision(
+            decision='DECLINE',
+            score=score,
+            reason='Score below approval threshold'
+        )
+```
+
+**Test Cases:**
+- [ ] Hard rule blocks → returns block decision
+- [ ] High score (> 0.75) → APPROVE with terms
+- [ ] Medium score (0.5-0.75) → MANUAL_REVIEW
+- [ ] Low score (< 0.5) → DECLINE
+- [ ] Policy escalation → MANUAL_REVIEW with queue
+- [ ] Reasoning includes all factors
+
+**Success Criteria:**
+- [ ] Hard rules always enforced
+- [ ] Scores calculated correctly
+- [ ] Decisions match thresholds
+- [ ] Reasoning is complete and accurate
+
+---
+
+**PM:** How often do we need to tune the weights?
+
+**Dev:** Quarterly at minimum. We track approval rates, default rates, and profitability. If any drift, we recalibrate.
+
+**PM:** And who approves changes?
+
+**Dev:** Risk committee. Weight changes are treated like code changes: reviewed, tested, and gradually rolled out.

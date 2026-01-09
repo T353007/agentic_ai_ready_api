@@ -1,0 +1,510 @@
+---
+id: "lesson-3-observability"
+slug: "observability"
+title: "Observability and Debugging"
+description: "Build comprehensive logging, tracing, and monitoring for agent-ready systems."
+order: 3
+chapterId: "chapter-1-production"
+moduleId: "module-8-operations"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["observability", "logging", "tracing", "monitoring"]
+difficulty: "intermediate"
+---
+
+# Observability and Debugging
+
+> **PM:** "The agent says it got a 500 error yesterday at 3:47 PM."  
+> **Dev:** "Which request?"  
+> **PM:** "It doesn't know."  
+> **Dev:** "Do we have a request ID?"  
+> **PM:** "...no."  
+> **Dev:** "Then I guess we're reading all the logs from 3:47 PM. There were 50,000 requests that minute."
+
+---
+
+## The Three Pillars of Observability
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Observability Stack                          │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────┐   │
+│  │     Logging      │  │     Tracing      │  │   Metrics    │   │
+│  │                  │  │                  │  │              │   │
+│  │  What happened?  │  │  How did it      │  │  How is the  │   │
+│  │                  │  │  flow through    │  │  system      │   │
+│  │  • Events        │  │  the system?     │  │  performing? │   │
+│  │  • Errors        │  │                  │  │              │   │
+│  │  • Audit trail   │  │  • Spans         │  │  • Latency   │   │
+│  │                  │  │  • Dependencies  │  │  • Errors    │   │
+│  │                  │  │  • Timing        │  │  • Throughput│   │
+│  └──────────────────┘  └──────────────────┘  └──────────────┘   │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Request IDs
+
+Every request gets a unique ID that flows through all services:
+
+```python
+from uuid import uuid4
+from contextvars import ContextVar
+
+request_id_var: ContextVar[str] = ContextVar("request_id")
+
+class RequestIdMiddleware:
+    async def __call__(self, request: Request, call_next):
+        # Use provided request ID or generate new one
+        request_id = request.headers.get("X-Request-Id") or str(uuid4())
+        
+        # Store in context for logging
+        request_id_var.set(request_id)
+        
+        # Process request
+        response = await call_next(request)
+        
+        # Include in response
+        response.headers["X-Request-Id"] = request_id
+        
+        return response
+```
+
+### Propagating Through Services
+
+```python
+async def call_downstream_service(endpoint: str, data: dict):
+    """Call another service, propagating request ID."""
+    
+    request_id = request_id_var.get()
+    
+    response = await http_client.post(
+        endpoint,
+        json=data,
+        headers={
+            "X-Request-Id": request_id,
+            "X-Correlation-Id": request_id  # Some systems use this name
+        }
+    )
+    
+    return response
+```
+
+---
+
+## Structured Logging
+
+JSON logs are searchable:
+
+```python
+import structlog
+
+logger = structlog.get_logger()
+
+def process_loan_application(application_id: str):
+    logger.info(
+        "Processing loan application",
+        application_id=application_id,
+        request_id=request_id_var.get(),
+        stage="STARTED"
+    )
+    
+    try:
+        result = underwrite(application_id)
+        
+        logger.info(
+            "Loan application processed",
+            application_id=application_id,
+            request_id=request_id_var.get(),
+            decision=result.decision,
+            score=result.score,
+            stage="COMPLETED",
+            duration_ms=result.duration_ms
+        )
+        
+        return result
+        
+    except Exception as e:
+        logger.error(
+            "Loan application failed",
+            application_id=application_id,
+            request_id=request_id_var.get(),
+            error=str(e),
+            error_type=type(e).__name__,
+            stage="FAILED"
+        )
+        raise
+```
+
+### Log Output
+
+```json
+{
+  "timestamp": "2024-01-15T10:30:00.123Z",
+  "level": "info",
+  "message": "Loan application processed",
+  "application_id": "app_123",
+  "request_id": "req_abc789",
+  "decision": "APPROVE",
+  "score": 0.82,
+  "stage": "COMPLETED",
+  "duration_ms": 1234,
+  "service": "underwriting-service",
+  "host": "underwriting-01"
+}
+```
+
+**PM:** Now I can search for `request_id=req_abc789` and find everything.
+
+**Dev:** Exactly. One ID, one story.
+
+---
+
+## Distributed Tracing
+
+For multi-service flows, use OpenTelemetry:
+
+```python
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind
+
+tracer = trace.get_tracer("underwriting-service")
+
+async def process_loan(application_id: str):
+    with tracer.start_as_current_span(
+        "process_loan",
+        kind=SpanKind.INTERNAL,
+        attributes={
+            "application.id": application_id
+        }
+    ) as span:
+        
+        # Run fraud check
+        with tracer.start_as_current_span("fraud_check"):
+            fraud_result = await fraud_service.check(application_id)
+            span.set_attribute("fraud.score", fraud_result.score)
+        
+        # Run KYC
+        with tracer.start_as_current_span("kyc_check"):
+            kyc_result = await kyc_service.verify(application_id)
+            span.set_attribute("kyc.status", kyc_result.status)
+        
+        # Calculate risk
+        with tracer.start_as_current_span("risk_scoring"):
+            risk = await risk_service.calculate(application_id)
+            span.set_attribute("risk.score", risk.score)
+        
+        return make_decision(fraud_result, kyc_result, risk)
+```
+
+### Trace Visualization
+
+```
+process_loan (1250ms)
+├── fraud_check (320ms)
+│   └── external_api_call (280ms)
+├── kyc_check (450ms)
+│   ├── identity_verification (200ms)
+│   └── sanctions_screening (240ms)
+├── risk_scoring (180ms)
+│   ├── credit_check (120ms)
+│   └── capacity_analysis (55ms)
+└── decision_engine (300ms)
+```
+
+---
+
+## Metrics and Alerting
+
+```python
+from prometheus_client import Counter, Histogram, Gauge
+
+# Counters
+requests_total = Counter(
+    'api_requests_total',
+    'Total API requests',
+    ['endpoint', 'method', 'status']
+)
+
+# Histograms
+request_duration = Histogram(
+    'api_request_duration_seconds',
+    'Request duration',
+    ['endpoint'],
+    buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+)
+
+# Gauges
+active_connections = Gauge(
+    'api_active_connections',
+    'Current active connections'
+)
+
+# Usage
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    start = time.time()
+    
+    response = await call_next(request)
+    
+    duration = time.time() - start
+    
+    requests_total.labels(
+        endpoint=request.url.path,
+        method=request.method,
+        status=response.status_code
+    ).inc()
+    
+    request_duration.labels(endpoint=request.url.path).observe(duration)
+    
+    return response
+```
+
+### Key Alerts
+
+| Metric | Threshold | Alert |
+|--------|-----------|-------|
+| Error rate | > 1% | Page on-call |
+| P99 latency | > 5s | Notify team |
+| 5xx count | > 10/min | Page on-call |
+| Queue depth | > 1000 | Scale warning |
+
+---
+
+## Error Tracking
+
+Include context for debugging:
+
+```python
+def handle_error(error: Exception, context: dict):
+    """Log error with full context."""
+    
+    error_id = str(uuid4())
+    
+    logger.error(
+        "Request failed",
+        error_id=error_id,
+        error_type=type(error).__name__,
+        error_message=str(error),
+        stack_trace=traceback.format_exc(),
+        request_id=request_id_var.get(),
+        **context
+    )
+    
+    return {
+        "type": "https://api.meridian.com/errors/internal-error",
+        "title": "Internal Server Error",
+        "status": 500,
+        "detail": "An unexpected error occurred. Reference: " + error_id,
+        "instance": context.get("path"),
+        "errorId": error_id
+    }
+```
+
+**PM:** The agent can report the `errorId` and we can look it up?
+
+**Dev:** Yes. Error ID → full stack trace, request context, and system state. No more guessing.
+
+---
+
+## Agent Recovery Rules
+
+| Debug Need | Agent Action |
+|------------|--------------|
+| Report error | Include X-Request-Id and errorId |
+| Track request | Store request ID with operation |
+| Retry decision | Check status endpoint first |
+| Escalate issue | Provide request ID to support |
+
+---
+
+## Operator Notes
+
+> **Debugging with observability:**
+> - Start with request ID
+> - Pull trace from Jaeger/Zipkin
+> - Review logs with that ID
+> - Check metrics around that time
+> - Dashboard: Grafana → Overview → Service Health
+
+**Common traps:**
+- Logs not including request ID
+- Metrics without labels for filtering
+- Traces not connected across services
+- PII in logs (don't do this)
+
+---
+
+## Tests to Add
+
+- [ ] Request ID propagates through all services
+- [ ] Structured logs include all required fields
+- [ ] Traces span full request lifecycle
+- [ ] Error responses include reference IDs
+- [ ] Metrics expose correct dimensions
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: How do we choose what to log?**
+
+**A:** Log:
+- Request/response IDs (for tracing)
+- Errors (with stack traces)
+- State changes (important business events)
+- Performance metrics (latency, throughput)
+
+Don't log:
+- PII (unless required for compliance, then encrypt)
+- Passwords or secrets (never)
+- Full request/response bodies (too verbose, use sampling)
+
+**Q: What's the difference between logs, traces, and metrics?**
+
+**A:**
+- **Logs**: What happened (events, errors)
+- **Traces**: How requests flow through services (request path)
+- **Metrics**: How the system is performing (aggregated stats)
+
+You need all three. Logs tell you what broke, traces tell you where, metrics tell you how bad.
+
+**Q: How do we handle request ID propagation?**
+
+**A:** Generate at API gateway, include in all downstream calls. Use HTTP headers (`X-Request-Id`) or context variables. Every log entry should include the request ID. This lets you trace a single request across all services.
+
+**Q: What metrics should we track?**
+
+**A:** The "Four Golden Signals":
+- **Latency**: How long requests take (p50, p95, p99)
+- **Traffic**: Request rate (requests/second)
+- **Errors**: Error rate (errors/second, error percentage)
+- **Saturation**: Resource utilization (CPU, memory, queue depth)
+
+**Q: How do we debug production issues quickly?**
+
+**A:** Follow this process:
+1. Get request ID from error message
+2. Search logs for that request ID
+3. Pull trace (if available)
+4. Check metrics around that time
+5. Review error details and stack traces
+
+The request ID is your starting point for everything.
+
+---
+
+## Lab: Add Observability to an API Endpoint
+
+**Objective:** Instrument a loan application endpoint with logging, tracing, and metrics.
+
+**Requirements:**
+1. Generate request ID for every request
+2. Log structured JSON with request ID
+3. Create distributed trace spans
+4. Track metrics (latency, errors, throughput)
+5. Include error IDs in error responses
+
+**Implementation:**
+```python
+from opentelemetry import trace
+from prometheus_client import Counter, Histogram
+import structlog
+
+tracer = trace.get_tracer("loan-service")
+logger = structlog.get_logger()
+
+requests_total = Counter('loan_requests_total', 'Total requests', ['endpoint', 'status'])
+request_duration = Histogram('loan_request_duration_seconds', 'Request duration', ['endpoint'])
+
+@app.post("/applications")
+async def create_application(request: Request):
+    request_id = request.headers.get("X-Request-Id") or str(uuid4())
+    
+    with tracer.start_as_current_span("create_application") as span:
+        span.set_attribute("request.id", request_id)
+        
+        start_time = time.time()
+        
+        try:
+            # Process application
+            result = await process_application(request.json())
+            
+            duration = time.time() - start_time
+            
+            # Log success
+            logger.info(
+                "Application created",
+                request_id=request_id,
+                application_id=result.id,
+                duration_ms=duration * 1000
+            )
+            
+            # Metrics
+            requests_total.labels(endpoint="/applications", status="success").inc()
+            request_duration.labels(endpoint="/applications").observe(duration)
+            
+            return result
+            
+        except Exception as e:
+            duration = time.time() - start_time
+            error_id = str(uuid4())
+            
+            # Log error
+            logger.error(
+                "Application creation failed",
+                request_id=request_id,
+                error_id=error_id,
+                error_type=type(e).__name__,
+                error_message=str(e),
+                duration_ms=duration * 1000
+            )
+            
+            # Metrics
+            requests_total.labels(endpoint="/applications", status="error").inc()
+            
+            # Return error with IDs
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "type": "https://api.meridian.com/errors/internal-error",
+                    "title": "Internal Server Error",
+                    "status": 500,
+                    "detail": "An unexpected error occurred",
+                    "instance": "/applications",
+                    "requestId": request_id,
+                    "errorId": error_id
+                }
+            )
+```
+
+**Test Cases:**
+- [ ] Request ID generated and included in logs
+- [ ] Trace spans created for request
+- [ ] Metrics updated on success
+- [ ] Metrics updated on error
+- [ ] Error responses include request ID and error ID
+- [ ] Logs are structured JSON
+
+**Success Criteria:**
+- [ ] Every request has a request ID
+- [ ] Logs are searchable by request ID
+- [ ] Traces show full request path
+- [ ] Metrics track key performance indicators
+- [ ] Errors include reference IDs for debugging
+
+---
+
+**PM:** This seems like a lot of infrastructure.
+
+**Dev:** It is. But when the agent calls at 3 AM saying "something broke," you want to find the problem in minutes, not hours.
+
+**PM:** Fair point.
+
+**Dev:** Observability is insurance. You pay upfront, but it saves you when things go wrong.

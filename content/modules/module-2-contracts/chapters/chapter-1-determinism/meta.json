@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-determinism",
+  "slug": "determinism",
+  "title": "Determinism and Idempotency",
+  "description": "Patterns for predictable, retry-safe API behavior.",
+  "order": 1,
+  "moduleId": "module-2-contracts"
+}

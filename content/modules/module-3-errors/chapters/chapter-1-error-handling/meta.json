@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-error-handling",
+  "slug": "error-handling",
+  "title": "Error Handling",
+  "description": "Machine-readable errors and protection mechanisms.",
+  "order": 1,
+  "moduleId": "module-3-errors"
+}

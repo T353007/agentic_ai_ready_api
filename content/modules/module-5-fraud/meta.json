@@ -1,0 +1,15 @@
+{
+  "id": "module-5-fraud",
+  "slug": "fraud",
+  "title": "Fraud & KYC",
+  "description": "Detect document fraud, verify identities, and orchestrate fraud scoring.",
+  "order": 5,
+  "estimatedHours": 0.6,
+  "prerequisites": ["module-4-documents"],
+  "learningObjectives": [
+    "Identify document forgery signals",
+    "Integrate KYC and sanctions screening",
+    "Build behavioral fraud detection",
+    "Create an explainable fraud scoring service"
+  ]
+}

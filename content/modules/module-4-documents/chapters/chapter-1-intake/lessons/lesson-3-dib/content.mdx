@@ -1,0 +1,371 @@
+---
+id: "lesson-3-dib"
+slug: "dib"
+title: "Tables and the DIB Bundle"
+description: "Extract structured data from tables and build a unified document processing service."
+order: 3
+chapterId: "chapter-1-intake"
+moduleId: "module-4-documents"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["tables", "extraction", "dib", "pipeline"]
+difficulty: "intermediate"
+---
+
+# Tables and the DIB Bundle
+
+> **PM:** "The agent computed debt-to-income using column totals from a grocery receipt."  
+> **Dev:** "Maybe it's telling the borrower to cut back on avocados."  
+> **PM:** "It was supposed to read the bank statement."  
+> **Dev:** "Ah. That's a table extraction problem."
+
+---
+
+## Table Detection
+
+Tables are everywhere in financial documents: bank statements, pay stubs, tax returns. OCR sees them as scattered text. We need to reconstruct the structure.
+
+```python
+def detect_tables(image: bytes) -> List[Table]:
+    # Use computer vision to find table boundaries
+    img = preprocess_for_tables(image)
+    
+    # Detect horizontal and vertical lines
+    horizontal = detect_lines(img, 'horizontal')
+    vertical = detect_lines(img, 'vertical')
+    
+    # Find intersections to identify cells
+    cells = find_cell_boundaries(horizontal, vertical)
+    
+    # Group cells into tables
+    tables = group_cells_into_tables(cells)
+    
+    return [
+        Table(
+            bbox=table.bbox,
+            rows=len(table.rows),
+            cols=len(table.cols),
+            cells=table.cells
+        )
+        for table in tables
+    ]
+```
+
+### Extracting Table Content
+
+```python
+def extract_table_data(image: bytes, table: Table) -> List[List[str]]:
+    rows = []
+    
+    for row_idx in range(table.rows):
+        row = []
+        for col_idx in range(table.cols):
+            cell = table.get_cell(row_idx, col_idx)
+            
+            # Crop cell from image
+            cell_image = crop_image(image, cell.bbox)
+            
+            # OCR the cell
+            cell_text = ocr_cell(cell_image)
+            row.append(cell_text.strip())
+        
+        rows.append(row)
+    
+    return rows
+```
+
+---
+
+## Bank Statement Parsing
+
+```python
+def parse_bank_statement(doc_id: str) -> BankStatement:
+    tables = detect_tables(get_image(doc_id))
+    
+    # Find the transactions table (usually the largest)
+    tx_table = max(tables, key=lambda t: t.rows * t.cols)
+    
+    # Extract data
+    data = extract_table_data(get_image(doc_id), tx_table)
+    
+    # Parse into transactions
+    transactions = []
+    headers = data[0]  # First row is headers
+    
+    for row in data[1:]:
+        tx = parse_transaction_row(headers, row)
+        if tx:
+            transactions.append(tx)
+    
+    # Validate running balance
+    validate_running_balance(transactions)
+    
+    return BankStatement(
+        transactions=transactions,
+        opening_balance=extract_opening_balance(doc_id),
+        closing_balance=extract_closing_balance(doc_id)
+    )
+
+def validate_running_balance(transactions: List[Transaction]):
+    """Ensure running balance is consistent."""
+    for i, tx in enumerate(transactions[1:], 1):
+        prev = transactions[i-1]
+        expected = prev.balance + tx.amount
+        
+        if abs(expected - tx.balance) > 0.01:  # Allow for rounding
+            raise ValidationError(
+                f"Balance mismatch at row {i}: expected {expected}, got {tx.balance}"
+            )
+```
+
+---
+
+## The Document Intelligence Bundle (DIB)
+
+**PM:** We have separate services for upload, OCR, classification, and extraction. It's chaos.
+
+**Dev:** Let's bundle them into one unified service.
+
+### DIB Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                Document Intelligence Bundle (DIB)               │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌──────────┐   ┌──────────┐   ┌──────────┐   ┌──────────┐      │
+│  │  Upload  │ → │ Normalize│ → │   OCR    │ → │ Classify │      │
+│  └──────────┘   └──────────┘   └──────────┘   └──────────┘      │
+│                                                    │            │
+│                                                    ▼            │
+│                                            ┌──────────┐         │
+│                                            │ Extract  │         │
+│                                            └──────────┘         │
+│                                                    │            │
+│                                                    ▼            │
+│                                            ┌──────────┐         │
+│                                            │ Validate │         │
+│                                            └──────────┘         │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+
+States: UPLOADED → NORMALIZED → OCR_DONE → CLASSIFIED → EXTRACTED → VALIDATED → COMPLETED
+```
+
+### DIB API
+
+```yaml
+paths:
+  /documents:
+    post:
+      summary: Upload and process a document
+      operationId: processDocument
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                document_type:
+                  type: string
+                  enum: [PAY_STUB, W2, BANK_STATEMENT, AUTO_DETECT]
+      responses:
+        '202':
+          description: Document accepted for processing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documentId:
+                    type: string
+                  status:
+                    type: string
+                    enum: [PROCESSING]
+                  statusUrl:
+                    type: string
+                    
+  /documents/{id}/status:
+    get:
+      summary: Get processing status
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [PROCESSING, COMPLETED, FAILED, NEEDS_REVIEW]
+                  currentStage:
+                    type: string
+                  progress:
+                    type: integer
+                    minimum: 0
+                    maximum: 100
+                  result:
+                    $ref: '#/components/schemas/DocumentResult'
+```
+
+### Status Polling
+
+```python
+def get_document_status(doc_id: str) -> dict:
+    doc = get_document(doc_id)
+    
+    stage_progress = {
+        "UPLOADED": 10,
+        "NORMALIZED": 25,
+        "OCR_DONE": 50,
+        "CLASSIFIED": 65,
+        "EXTRACTED": 80,
+        "VALIDATED": 95,
+        "COMPLETED": 100
+    }
+    
+    return {
+        "documentId": doc_id,
+        "status": "COMPLETED" if doc.stage == "COMPLETED" else "PROCESSING",
+        "currentStage": doc.stage,
+        "progress": stage_progress.get(doc.stage, 0),
+        "result": doc.result if doc.stage == "COMPLETED" else None
+    }
+```
+
+---
+
+## Agent Recovery Rules
+
+| Status | Stage | Agent Action |
+|--------|-------|--------------|
+| PROCESSING | Any | Poll status every 5 seconds |
+| COMPLETED | COMPLETED | Use result, proceed |
+| FAILED | OCR_DONE | Upload clearer image |
+| FAILED | VALIDATED | Review extracted data, resubmit |
+| NEEDS_REVIEW | Any | Wait for human, poll status |
+
+---
+
+## Operator Notes
+
+> **Monitoring DIB:**
+> - Track stage durations (OCR usually slowest)
+> - Alert on high failure rates by stage
+> - Monitor queue depth for each stage
+> - Dashboard: Grafana → DIB → Pipeline Health
+
+**Common traps:**
+- Long-running OCR blocks the pipeline → use async workers
+- Validation failures not specific enough → can't debug
+- No retry for transient failures → unnecessary rejections
+
+---
+
+## Tests to Add
+
+- [ ] Table detection finds tables in sample statements
+- [ ] Running balance validation catches errors
+- [ ] DIB processes all document types end-to-end
+- [ ] Status endpoint reflects actual progress
+- [ ] Failed documents include actionable error details
+
+---
+
+---
+
+## Q&A: Chapter Review
+
+**Q: Why bundle all document processing into one service?**
+
+**A:** Agents don't care about your microservices. They want to upload a document and get structured data. Bundling reduces complexity for agents and gives you better control over the pipeline (retries, error handling, state management).
+
+**Q: How do we handle documents that fail OCR?**
+
+**A:** Return a clear error with the stage that failed. Include confidence scores. Agents can decide to retry with a clearer image or escalate to human review. Don't fail silently—always return actionable information.
+
+**Q: What about documents in languages other than English?**
+
+**A:** Detect language first, then use language-specific OCR models. Include language detection in the normalization stage. Return language in the result so agents know what they're working with.
+
+**Q: How long should we store document processing results?**
+
+**A:** At least 30 days for debugging. Consider longer for compliance (loan documents might need 7+ years). Include retention policy in your API docs.
+
+**Q: Can agents skip stages (e.g., skip OCR if they already have text)?**
+
+**A:** Yes, but make it explicit. Add a `skip_stages` parameter. If they skip OCR but provide text, validate that text matches the document type. Don't trust agent-provided data blindly.
+
+---
+
+## Lab: Build a Document Status Poller
+
+**Objective:** Create an agent-friendly status polling mechanism for document processing.
+
+**Requirements:**
+1. Poll `/documents/{id}/status` endpoint
+2. Handle PROCESSING, COMPLETED, FAILED, NEEDS_REVIEW states
+3. Exponential backoff (start at 2s, max 30s)
+4. Timeout after 5 minutes
+5. Return structured result when complete
+
+**Implementation:**
+```python
+def poll_document_status(doc_id: str, timeout: int = 300) -> dict:
+    start_time = time.time()
+    poll_interval = 2  # Start at 2 seconds
+    
+    while time.time() - start_time < timeout:
+        response = api.get_document_status(doc_id)
+        
+        if response['status'] == 'COMPLETED':
+            return response['result']
+        
+        if response['status'] == 'FAILED':
+            raise DocumentProcessingError(
+                f"Document processing failed at stage: {response['currentStage']}"
+            )
+        
+        if response['status'] == 'NEEDS_REVIEW':
+            raise HumanReviewRequired(
+                f"Document requires human review: {doc_id}"
+            )
+        
+        # PROCESSING - wait and retry
+        time.sleep(poll_interval)
+        poll_interval = min(poll_interval * 1.5, 30)  # Exponential backoff, max 30s
+    
+    raise TimeoutError(f"Document processing timed out: {doc_id}")
+```
+
+**Test Cases:**
+- [ ] Fast processing (< 10s) → returns quickly
+- [ ] Slow processing (> 2min) → uses backoff correctly
+- [ ] Failed document → raises appropriate error
+- [ ] Needs review → raises HumanReviewRequired
+- [ ] Timeout → raises TimeoutError after 5 minutes
+
+**Success Criteria:**
+- [ ] Efficient polling (doesn't spam server)
+- [ ] Handles all states correctly
+- [ ] Provides clear error messages
+- [ ] Respects timeout
+
+---
+
+**PM:** So agents just call one endpoint and wait?
+
+**Dev:** Exactly. Upload, get a document ID, poll for status. When it's done, they get structured data: fields, tables, validation results.
+
+**PM:** That's... actually simple.
+
+**Dev:** Simple for agents, complex for us. But that's the point. We handle the complexity so they don't have to.

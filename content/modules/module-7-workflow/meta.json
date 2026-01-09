@@ -1,0 +1,15 @@
+{
+  "id": "module-7-workflow",
+  "slug": "workflow",
+  "title": "Workflow & Platform",
+  "description": "Orchestrate multi-step processes with state machines and sagas.",
+  "order": 7,
+  "estimatedHours": 0.5,
+  "prerequisites": ["module-6-risk"],
+  "learningObjectives": [
+    "Design workflows with explicit state machines",
+    "Implement sagas for distributed transactions",
+    "Handle human-in-the-loop pauses",
+    "Build a modular underwriting platform"
+  ]
+}

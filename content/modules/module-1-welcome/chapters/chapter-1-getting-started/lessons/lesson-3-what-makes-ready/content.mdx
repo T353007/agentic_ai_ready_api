@@ -1,0 +1,335 @@
+---
+id: "lesson-3-what-makes-ready"
+slug: "what-makes-ready"
+title: "What Makes an API Agent-Ready"
+description: "A concrete checklist of what separates agent-ready from agent-hostile APIs."
+order: 3
+chapterId: "chapter-1-getting-started"
+moduleId: "module-1-welcome"
+prerequisites: []
+estimatedMinutes: 10
+tags: ["checklist", "requirements", "openapi"]
+difficulty: "beginner"
+---
+
+# What Makes an API Agent-Ready
+
+> **PM:** "What's the difference between our API and a magic 8-ball?"  
+> **Dev:** "The 8-ball is more consistent."  
+> **PM:** "Ouch."  
+> **Dev:** "I mean, shake it twice, you get different answers. Call our credit score endpoint twice..."  
+> **PM:** "Same thing. Got it. How do we fix this?"
+
+---
+
+## The Agent-Ready Checklist
+
+Here's the concrete list. If you can check all these boxes, your API is agent-ready.
+
+### Contracts
+
+- [ ] OpenAPI 3.2 spec is complete and published
+- [ ] All request/response schemas are defined (no `additionalProperties: true` wildcards)
+- [ ] Required fields are marked required
+- [ ] Enum values are documented
+- [ ] Examples are provided for complex objects
+
+### Determinism
+
+- [ ] Same input + same state = same output
+- [ ] Timestamps and random IDs are documented as non-deterministic
+- [ ] Cache headers indicate when responses may change
+- [ ] Versioned endpoints (`/v1/`, `/v2/`) for breaking changes
+
+### Idempotency
+
+- [ ] All POST endpoints accept `X-Idempotency-Key` header
+- [ ] Duplicate requests return original response (not error)
+- [ ] Idempotency keys expire after 24-48 hours
+- [ ] Mismatched payload with same key returns 422
+
+### Errors
+
+- [ ] All errors follow RFC 7807 (problem details)
+- [ ] `type` field is a URI that documents the error
+- [ ] `status` matches HTTP status code
+- [ ] `detail` is specific enough to debug
+- [ ] Retry-able errors include `Retry-After` header
+
+### State
+
+- [ ] Resources have queryable status endpoints
+- [ ] State transitions are explicit (CREATED → SUBMITTED → APPROVED)
+- [ ] Invalid transitions return clear errors
+- [ ] Async operations return polling URLs or support webhooks
+
+### Guardrails
+
+- [ ] Rate limits are documented and enforced
+- [ ] Rate limit responses include `Retry-After`
+- [ ] Amount/volume caps exist for high-risk operations
+- [ ] Human approval required above certain thresholds
+
+---
+
+## Example: Agent-Ready Disbursement Endpoint
+
+**PM:** Show me what a good endpoint looks like.
+
+**Dev:** Here's our disbursement endpoint, fixed:
+
+```yaml
+openapi: 3.2.0
+info:
+  title: Meridian Disbursement API
+  version: 1.0.0
+  description: Agent-ready loan disbursement endpoint
+
+paths:
+  /disbursements:
+    post:
+      summary: Create a disbursement
+      operationId: createDisbursement
+      description: |
+        Initiates a loan disbursement. This endpoint is idempotent - 
+        retrying with the same idempotency key returns the original response.
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          description: |
+            Unique key for this disbursement request. 
+            Format: {loanId}-disburse-{timestamp}
+          schema:
+            type: string
+            example: "loan-123-disburse-1704067200"
+        - name: X-Request-Id
+          in: header
+          required: false
+          description: Correlation ID for tracing
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisbursementRequest'
+      responses:
+        '201':
+          description: Disbursement created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DisbursementResponse'
+        '409':
+          description: Duplicate request (idempotency key already used)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '422':
+          description: Payload mismatch for existing idempotency key
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before retrying
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+components:
+  schemas:
+    DisbursementRequest:
+      type: object
+      required:
+        - loanId
+        - amount
+      properties:
+        loanId:
+          type: string
+          description: ID of the approved loan
+          example: "loan-123"
+        amount:
+          type: number
+          minimum: 0.01
+          description: Amount to disburse in USD
+          example: 10000.00
+        currency:
+          type: string
+          const: USD
+          description: Only USD supported
+        memo:
+          type:
+            - string
+            - 'null'
+          description: Optional memo for the disbursement
+          
+    DisbursementResponse:
+      type: object
+      properties:
+        disbursementId:
+          type: string
+          example: "disb-456"
+        loanId:
+          type: string
+        amount:
+          type: number
+        status:
+          type: string
+          enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+        createdAt:
+          type: string
+          format: date-time
+          
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+          example: "https://api.meridian.com/errors/duplicate-request"
+        title:
+          type: string
+          example: "Duplicate Request"
+        status:
+          type: integer
+          example: 409
+        detail:
+          type: string
+          example: "A disbursement with this idempotency key already exists"
+        instance:
+          type: string
+          example: "/disbursements/disb-456"
+```
+
+**PM:** That's way more detailed than what we had.
+
+**Dev:** The detail is the point. An agent reading this spec knows:
+- It must send `X-Idempotency-Key`
+- A 409 means success (already processed)
+- A 429 means wait and retry
+- A 422 means it screwed up the payload
+
+---
+
+## Agent Recovery Rules
+
+| Response | Meaning | Agent Action |
+|----------|---------|--------------|
+| 201 Created | Success | Store disbursementId, proceed |
+| 409 Conflict | Already exists | Parse response for existing ID, proceed |
+| 422 Unprocessable | Payload mismatch | Generate new idempotency key, fix payload, retry |
+| 429 Rate Limited | Too many requests | Sleep for `Retry-After` seconds, retry |
+| 500 Server Error | Bug | Retry with backoff, max 3 attempts |
+| 503 Unavailable | Overloaded | Retry with backoff, max 3 attempts |
+
+---
+
+## Operator Notes
+
+> **Debugging disbursement issues:**
+> - Every request should have `X-Request-Id` for tracing
+> - Check idempotency store for duplicate keys
+> - If 409 returned, original response is in `instance` field
+> - Rate limit dashboard: Grafana → API Gateway → Rate Limits
+
+**Common traps:**
+- Agent sends empty idempotency key → Treat as missing, return 400
+- Agent reuses key for different loan → Return 422 with clear error
+- Clock skew causes key collision → Include timestamp in key format
+
+---
+
+## Tests to Add
+
+- [ ] POST without `X-Idempotency-Key` returns 400
+- [ ] POST with same key twice returns identical 201 response
+- [ ] POST with same key but different payload returns 422
+- [ ] 429 response includes `Retry-After` header
+- [ ] All error responses validate against ProblemDetails schema
+
+---
+
+## Q&A: Chapter Review
+
+**Q: Why do we need idempotency keys if we can just check if a resource exists?**
+
+**A:** Checking existence requires a separate API call, which can fail. Idempotency keys let the server handle deduplication atomically. Plus, some operations (like disbursements) create resources that shouldn't be queried before creation.
+
+**Q: What's the difference between deterministic and idempotent?**
+
+**A:** Deterministic = same input → same output (for reads). Idempotent = same request → same effect (for writes). A GET can be deterministic but not idempotent (it doesn't change state). A POST can be idempotent but not deterministic (it changes state, but safely).
+
+**Q: How do we handle idempotency keys that expire?**
+
+**A:** Store them for 24-48 hours. After that, treat as new requests. Include expiration timestamp in the key format so agents can generate fresh keys.
+
+**Q: What if an agent sends the same idempotency key for different operations?**
+
+**A:** Return 422 Unprocessable Entity with a clear error: "Idempotency key reused for different operation. Expected: disbursement, got: loan_application."
+
+---
+
+## Lab: Build an Idempotent Endpoint
+
+**Objective:** Implement a disbursement endpoint with idempotency support.
+
+**Requirements:**
+1. Accept `X-Idempotency-Key` header (required)
+2. Store key → response mapping for 24 hours
+3. Return 409 Conflict with original response if key exists
+4. Return 422 if same key used with different payload
+5. Include `X-Request-Id` in all responses
+
+**Test Cases:**
+```python
+# Test 1: First request succeeds
+POST /disbursements
+X-Idempotency-Key: loan-123-disburse-v1
+Body: {"loanId": "loan-123", "amount": 10000}
+Expected: 201 Created
+
+# Test 2: Same key, same payload → cached response
+POST /disbursements
+X-Idempotency-Key: loan-123-disburse-v1
+Body: {"loanId": "loan-123", "amount": 10000}
+Expected: 409 Conflict with original response
+
+# Test 3: Same key, different payload → error
+POST /disbursements
+X-Idempotency-Key: loan-123-disburse-v1
+Body: {"loanId": "loan-456", "amount": 5000}
+Expected: 422 Unprocessable Entity
+
+# Test 4: Missing key → error
+POST /disbursements
+Body: {"loanId": "loan-123", "amount": 10000}
+Expected: 400 Bad Request
+```
+
+**Success Criteria:**
+- [ ] All test cases pass
+- [ ] Idempotency store uses Redis or similar (not in-memory)
+- [ ] Keys expire after 24 hours
+- [ ] Error messages follow RFC 7807 format
+
+---
+
+**PM:** We're really going to implement all of this?
+
+**Dev:** Module 2 shows the patterns. Module 3 shows the error handling. By Module 8, you'll have a production checklist.
+
+**PM:** And no more triple-funded loans?
+
+**Dev:** Not from retry storms, at least. Humans can still mess things up manually.
+
+**PM:** Progress.

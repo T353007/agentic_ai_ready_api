@@ -1,0 +1,15 @@
+{
+  "id": "module-3-errors",
+  "slug": "errors",
+  "title": "Errors & Guardrails",
+  "description": "Structured error responses with RFC 7807, rate limits, and the agent-ready checklist.",
+  "order": 3,
+  "estimatedHours": 0.6,
+  "prerequisites": ["module-2-contracts"],
+  "learningObjectives": [
+    "Implement RFC 7807 problem details for all errors",
+    "Design rate limits that agents can work with",
+    "Build guardrails for high-risk operations",
+    "Create a 90-day agent-readiness plan"
+  ]
+}

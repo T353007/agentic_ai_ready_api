@@ -1,0 +1,49 @@
+import Link from "next/link";
+
+export function Footer() {
+  return (
+    <footer className="border-t bg-background">
+      <div className="container py-8">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div>
+            <h3 className="font-semibold mb-4">Course</h3>
+            <ul className="space-y-2 text-sm text-muted-foreground">
+              <li>
+                <Link href="/learning-path" className="hover:text-foreground">
+                  Learning Path
+                </Link>
+              </li>
+              <li>
+                <Link href="/progress" className="hover:text-foreground">
+                  Progress
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h3 className="font-semibold mb-4">Resources</h3>
+            <ul className="space-y-2 text-sm text-muted-foreground">
+              <li>
+                <Link href="/search" className="hover:text-foreground">
+                  Search
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h3 className="font-semibold mb-4">About</h3>
+            <p className="text-sm text-muted-foreground mb-3">
+              Learn how to build APIs that AI agents can safely and reliably use.
+              A practical guide for backend engineers at Meridian Fintech and beyond.
+            </p>
+            <p className="text-sm text-muted-foreground">
+              © {new Date().getFullYear()} Building Agent-Ready APIs. All rights reserved.
+            </p>
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}

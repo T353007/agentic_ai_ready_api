@@ -1,0 +1,147 @@
+---
+id: "lesson-1-testing"
+slug: "testing"
+title: "Testing Agent-Ready APIs"
+description: "Test idempotency, determinism, and resilience systematically."
+order: 1
+chapterId: "chapter-1-production"
+moduleId: "module-8-operations"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["testing", "idempotency", "chaos"]
+difficulty: "intermediate"
+---
+
+# Testing Agent-Ready APIs
+
+> **PM:** "Our test harness asks the agent to deliberately misbehave."  
+> **Dev:** "We've been doing that unintentionally for years."
+
+---
+
+## Idempotency Tests
+
+```python
+def test_idempotent_post():
+    """Same request with same key returns identical response."""
+    key = f"test-{uuid4()}"
+    
+    # First request
+    resp1 = client.post("/disbursements", 
+        headers={"X-Idempotency-Key": key},
+        json={"loanId": "loan-123", "amount": 1000}
+    )
+    
+    # Second request (retry simulation)
+    resp2 = client.post("/disbursements",
+        headers={"X-Idempotency-Key": key},
+        json={"loanId": "loan-123", "amount": 1000}
+    )
+    
+    assert resp1.status_code == 201
+    assert resp2.status_code == 201
+    assert resp1.json() == resp2.json()  # Identical!
+
+def test_idempotency_mismatch():
+    """Same key with different payload returns 422."""
+    key = f"test-{uuid4()}"
+    
+    client.post("/disbursements",
+        headers={"X-Idempotency-Key": key},
+        json={"loanId": "loan-123", "amount": 1000}
+    )
+    
+    resp = client.post("/disbursements",
+        headers={"X-Idempotency-Key": key},
+        json={"loanId": "loan-123", "amount": 2000}  # Different!
+    )
+    
+    assert resp.status_code == 422
+```
+
+---
+
+## Chaos Tests
+
+```python
+def test_concurrent_idempotent_requests():
+    """Multiple concurrent requests create only one resource."""
+    key = f"test-{uuid4()}"
+    
+    async def make_request():
+        return await client.post("/disbursements",
+            headers={"X-Idempotency-Key": key},
+            json={"loanId": "loan-123", "amount": 1000}
+        )
+    
+    # Fire 10 concurrent requests
+    responses = await asyncio.gather(*[make_request() for _ in range(10)])
+    
+    # All should succeed
+    assert all(r.status_code == 201 for r in responses)
+    
+    # All should return same disbursement ID
+    ids = [r.json()["disbursementId"] for r in responses]
+    assert len(set(ids)) == 1  # Only one unique ID
+```
+
+---
+
+## Contract Tests
+
+```python
+def test_response_matches_schema():
+    """All responses match OpenAPI schema."""
+    resp = client.post("/disbursements",
+        headers={"X-Idempotency-Key": f"test-{uuid4()}"},
+        json={"loanId": "loan-123", "amount": 1000}
+    )
+    
+    # Load schema from OpenAPI spec
+    schema = load_openapi_schema("DisbursementResponse")
+    
+    # Validate response
+    jsonschema.validate(resp.json(), schema)
+
+def test_error_matches_problem_details():
+    """All errors follow RFC 7807."""
+    resp = client.post("/disbursements",
+        headers={"X-Idempotency-Key": f"test-{uuid4()}"},
+        json={"loanId": "loan-123", "amount": -100}  # Invalid
+    )
+    
+    assert resp.status_code == 400
+    assert "type" in resp.json()
+    assert "title" in resp.json()
+    assert "status" in resp.json()
+```
+
+---
+
+## Agent Recovery Rules
+
+| Test Failure | Action |
+|--------------|--------|
+| Idempotency broken | Block deploy, fix immediately |
+| Schema mismatch | Update spec or fix code |
+| Concurrent race | Add locking, retest |
+| Chaos test fails | Investigate resilience gaps |
+
+---
+
+## Operator Notes
+
+> **CI/CD testing strategy:**
+> - Run idempotency tests on every PR
+> - Run chaos tests nightly
+> - Run contract tests on spec changes
+> - Track test coverage for agent-critical paths
+
+---
+
+## Tests to Add
+
+- [ ] Every POST endpoint has idempotency tests
+- [ ] All schemas validated against OpenAPI
+- [ ] Concurrent request handling verified
+- [ ] Error responses match RFC 7807

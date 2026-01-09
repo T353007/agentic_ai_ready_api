@@ -1,0 +1,15 @@
+{
+  "id": "module-2-contracts",
+  "slug": "contracts",
+  "title": "Deterministic Contracts",
+  "description": "Build APIs that behave predictably. Learn determinism, idempotency patterns, and OpenAPI 3.2 schemas.",
+  "order": 2,
+  "estimatedHours": 0.6,
+  "prerequisites": ["module-1-welcome"],
+  "learningObjectives": [
+    "Understand the difference between deterministic and probabilistic systems",
+    "Implement idempotency keys for safe retries",
+    "Design PUT vs POST for different idempotency patterns",
+    "Write precise OpenAPI 3.2 schemas with JSON Schema features"
+  ]
+}

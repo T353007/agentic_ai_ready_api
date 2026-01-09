@@ -1,0 +1,142 @@
+---
+id: "lesson-1-intake"
+slug: "intake"
+title: "Intake and Normalization"
+description: "Build document ingestion pipelines that agents can reliably use."
+order: 1
+chapterId: "chapter-1-intake"
+moduleId: "module-4-documents"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["documents", "upload", "normalization"]
+difficulty: "intermediate"
+---
+
+# Intake and Normalization
+
+> **PM:** "The borrower uploaded the same pay stub 47 times."  
+> **Dev:** "The agent was 'making sure.'"  
+> **PM:** "Can we make it stop?"  
+> **Dev:** "Yes. With proper document deduplication."
+
+---
+
+## Document Ingestion API
+
+**Dev:** Document upload has two challenges: large files and duplicate detection.
+
+### Presigned URLs for Large Files
+
+```yaml
+paths:
+  /documents/upload-url:
+    post:
+      summary: Get presigned upload URL
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, contentType, sha256]
+              properties:
+                filename:
+                  type: string
+                contentType:
+                  type: string
+                  enum: [application/pdf, image/png, image/jpeg]
+                sha256:
+                  type: string
+                  description: SHA-256 hash of file (for deduplication)
+      responses:
+        '200':
+          description: Upload URL generated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadUrl:
+                    type: string
+                    format: uri
+                  documentId:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+        '409':
+          description: Document with this hash already exists
+```
+
+**PM:** So we check the hash before upload?
+
+**Dev:** Right. If we've seen that SHA-256 before, we return 409 with the existing document ID. No upload needed.
+
+---
+
+## Normalization Pipeline
+
+Once a document is uploaded, we normalize it:
+
+```
+UPLOADED → NORMALIZED → OCR_DONE → CLASSIFIED → VALIDATED → COMPLETED
+```
+
+```python
+def normalize_document(doc_id: str):
+    doc = storage.get(doc_id)
+    
+    # Convert to standard format
+    if doc.content_type == "image/jpeg":
+        normalized = convert_to_png(doc.content)
+    elif doc.content_type == "application/pdf":
+        normalized = pdf_to_images(doc.content)
+    else:
+        normalized = doc.content
+    
+    # Strip metadata
+    normalized = strip_exif(normalized)
+    
+    # Store normalized version
+    storage.put(f"{doc_id}/normalized", normalized)
+    
+    # Update state
+    update_state(doc_id, "NORMALIZED")
+    emit_event("DOCUMENT_NORMALIZED", doc_id)
+```
+
+---
+
+## Agent Recovery Rules
+
+| Response | Agent Action |
+|----------|--------------|
+| 200 with uploadUrl | Upload file to presigned URL |
+| 409 Duplicate | Use returned documentId, skip upload |
+| 413 Too Large | Compress or split document |
+| 415 Unsupported Type | Convert to supported format |
+| 202 Processing | Poll status endpoint |
+
+---
+
+## Operator Notes
+
+> **Debugging document issues:**
+> - Check SHA-256 hash matches uploaded content
+> - View normalization logs for conversion errors
+> - Monitor processing queue depth
+> - Dashboard: Grafana → Document Service → Pipeline
+
+---
+
+## Tests to Add
+
+- [ ] Same file hash returns 409 with existing ID
+- [ ] Large files upload successfully via presigned URL
+- [ ] Normalization converts all formats to PNG
+- [ ] State transitions emit correct events
+
+---
+
+**PM:** What about OCR and classification?
+
+**Dev:** That's the next two lessons. We'll extract text, classify the document type, and validate the extracted fields.

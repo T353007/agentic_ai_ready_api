@@ -1,0 +1,8 @@
+{
+  "id": "chapter-1-intake",
+  "slug": "intake",
+  "title": "Document Intake",
+  "description": "Ingestion, normalization, and processing pipelines.",
+  "order": 1,
+  "moduleId": "module-4-documents"
+}

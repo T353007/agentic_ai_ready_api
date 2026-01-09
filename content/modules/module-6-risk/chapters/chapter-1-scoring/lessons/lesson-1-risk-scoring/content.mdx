@@ -1,0 +1,114 @@
+---
+id: "lesson-1-risk-scoring"
+slug: "risk-scoring"
+title: "Risk Scoring and Features"
+description: "Build risk models with explainable features."
+order: 1
+chapterId: "chapter-1-scoring"
+moduleId: "module-6-risk"
+prerequisites: []
+estimatedMinutes: 12
+tags: ["risk", "scoring", "ml", "features"]
+difficulty: "intermediate"
+---
+
+# Risk Scoring and Features
+
+> **PM:** "Our model predicts default probability to five decimal places."  
+> **Dev:** "Can it predict if I'll get my bonus?"  
+> **PM:** "It predicts you won't if we ship buggy APIs."
+
+---
+
+## Feature Engineering
+
+**Dev:** Risk models are only as good as their features. Here's what we use:
+
+| Feature | Calculation | Why |
+|---------|-------------|-----|
+| Debt-to-Income | total_debt / monthly_income | Capacity indicator |
+| Credit Utilization | credit_used / credit_limit | Credit behavior |
+| Employment Tenure | months at current job | Stability indicator |
+| Payment History | on_time_payments / total_payments | Past behavior |
+| Income Volatility | std(monthly_income) / mean | Stability indicator |
+
+```python
+def engineer_features(application: Application) -> dict:
+    """Pure function - deterministic, no side effects."""
+    
+    dti = application.total_debt / application.monthly_income
+    utilization = application.credit_used / max(application.credit_limit, 1)
+    payment_rate = application.on_time_payments / max(application.total_payments, 1)
+    
+    return {
+        "debt_to_income": round(dti, 4),
+        "credit_utilization": round(utilization, 4),
+        "employment_months": application.employment_months,
+        "payment_rate": round(payment_rate, 4),
+        "income_volatility": round(application.income_std / application.income_mean, 4)
+    }
+```
+
+---
+
+## Decision Engine
+
+```python
+def decide(features: dict, fraud_score: float) -> Decision:
+    """Deterministic decision logic with explanations."""
+    
+    reasons = []
+    
+    # Hard cutoffs (eligibility rules)
+    if features["debt_to_income"] > 0.50:
+        reasons.append("DTI exceeds 50%")
+    if fraud_score > 0.6:
+        reasons.append("High fraud risk")
+    
+    if reasons:
+        return Decision(
+            outcome="DECLINED",
+            reasons=reasons,
+            model_version="v2.1"
+        )
+    
+    # Soft scoring
+    risk_score = model.predict_proba(features)
+    
+    if risk_score < 0.3:
+        return Decision(outcome="APPROVED", risk_score=risk_score)
+    elif risk_score < 0.5:
+        return Decision(outcome="MANUAL_REVIEW", risk_score=risk_score)
+    else:
+        return Decision(outcome="DECLINED", risk_score=risk_score)
+```
+
+---
+
+## Agent Recovery Rules
+
+| Decision | Agent Action |
+|----------|--------------|
+| APPROVED | Proceed to offer generation |
+| MANUAL_REVIEW | Notify human, wait for override |
+| DECLINED | Return decline reason to user |
+| ERROR | Retry with backoff |
+
+---
+
+## Operator Notes
+
+> **Auditing decisions:**
+> - Every decision logged with features, scores, and reasons
+> - Model version tracked for reproducibility
+> - Override history maintained for compliance
+> - Dashboard: Grafana → Risk → Decision Distribution
+
+---
+
+## Tests to Add
+
+- [ ] Same features produce same decision
+- [ ] All decisions include model_version
+- [ ] Decline reasons are specific and actionable
+- [ ] Feature engineering is pure (no side effects)

@@ -1,0 +1,111 @@
+---
+id: "lesson-1-how-to-use"
+slug: "how-to-use"
+title: "How to Use This Site"
+description: "Learn the PM/Dev conversation format and what you'll get out of this course."
+order: 1
+chapterId: "chapter-1-getting-started"
+moduleId: "module-1-welcome"
+prerequisites: []
+estimatedMinutes: 8
+tags: ["introduction", "guide", "format"]
+difficulty: "beginner"
+---
+
+# How to Use This Site
+
+> **PM:** "Why is this whole site written as a conversation between us?"  
+> **Dev:** "Because reading API docs alone at 2 AM is how production incidents start. This format keeps things practical."  
+> **PM:** "Fair. So what's the setup?"  
+> **Dev:** "You're the Product Manager. I'm the Engineer. We both work at Meridian Fintech. We've got AI agents calling our APIs, and things keep breaking in weird ways."  
+> **PM:** "Like that time the agent funded the same loan three times?"
+
+**Dev:** Exactly like that. This course is us figuring out how to stop those disasters.
+
+---
+
+## What You'll Learn
+
+This course covers everything you need to build APIs that AI agents can safely use:
+
+| Module | Topic | Key Takeaway |
+|--------|-------|--------------|
+| 1 | Welcome | What "agent-ready" actually means |
+| 2 | Contracts | Determinism, idempotency, OpenAPI 3.2 |
+| 3 | Errors & Guardrails | RFC 7807, rate limits, checklists |
+| 4 | Document Intelligence | Intake, OCR, validation pipelines |
+| 5 | Fraud & KYC | Detection, verification, scoring |
+| 6 | Risk & Decisions | Scoring, capacity, decision engines |
+| 7 | Workflow | Orchestration, state machines |
+| 8 | Operations | Testing, monitoring, deployment |
+
+**PM:** That's a lot. How long does it take?
+
+**Dev:** About 4-5 hours total. Each lesson is 8-15 minutes. You can jump around, but Module 1-3 are foundational.
+
+---
+
+## Recurring Blocks
+
+Every lesson has a few standard sections you'll see:
+
+### Agent Recovery Rules
+
+These tables tell agents what to do when things go wrong:
+
+| Status/Error | Agent Should |
+|--------------|--------------|
+| 200 OK | Proceed with response |
+| 409 Conflict | Return cached result, don't retry |
+| 429 Rate Limited | Wait for `Retry-After`, then retry |
+| 500 Server Error | Retry with exponential backoff |
+| 503 Unavailable | Retry after delay |
+
+**PM:** Why do we need these?
+
+**Dev:** Because agents can't read stack traces. They need explicit rules for what to do next.
+
+### Operator Notes
+
+These are for humans debugging production issues:
+
+> **Operator Notes**
+> - Check `X-Request-Id` header in logs
+> - Dashboard: Grafana → Disbursement Service
+> - Common trap: Missing idempotency key causes duplicates
+
+**PM:** So the agent follows recovery rules, and humans use operator notes?
+
+**Dev:** Exactly. Different audiences, different information.
+
+### Tests to Add
+
+CI/CD checks you should implement:
+
+- [ ] Contract test: Response matches OpenAPI schema
+- [ ] Idempotency test: Same key returns same response
+- [ ] Error format test: Errors follow RFC 7807
+
+---
+
+## Who This Is For
+
+**PM:** Who should read this?
+
+**Dev:** Backend engineers building APIs that agents will call. Platform teams adopting AI. Anyone who's seen an agent retry 10,000 times and thought "we should fix that."
+
+**PM:** What if I'm not an engineer?
+
+**Dev:** PMs can skip the code blocks and focus on the tables and checklists. The concepts matter more than the syntax.
+
+---
+
+## Let's Go
+
+**PM:** Ready to start?
+
+**Dev:** Next up: why agents fail on human-designed APIs, and what we're going to do about it.
+
+**PM:** I'm still upset about the three-loan incident.
+
+**Dev:** We'll fix it. That's literally what Module 2 is about.
