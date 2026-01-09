@@ -1,10 +1,11 @@
 import Link from "next/link";
+import { Linkedin } from "lucide-react";
 
 export function Footer() {
   return (
     <footer className="border-t bg-background">
       <div className="container py-8">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           <div>
             <h3 className="font-semibold mb-4">Course</h3>
             <ul className="space-y-2 text-sm text-muted-foreground">
@@ -38,6 +39,31 @@ export function Footer() {
               Learn how to build APIs that AI agents can safely and reliably use.
               A practical guide for backend engineers at Meridian Fintech and beyond.
             </p>
+            <div className="space-y-2">
+              <a
+                href="https://www.linkedin.com/in/alam-imtiaz/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm text-primary hover:underline inline-flex items-center gap-2"
+              >
+                <Linkedin className="h-4 w-4" />
+                Author: Imtiaz Alam
+              </a>
+              <br />
+              <a
+                href="https://www.linkedin.com/in/nabiya-alam-1367b41bb/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm text-primary hover:underline inline-flex items-center gap-2"
+              >
+                <Linkedin className="h-4 w-4" />
+                Co-author: Nabiya Alam
+              </a>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="font-semibold mb-4">Legal</h3>
             <p className="text-sm text-muted-foreground">
               © {new Date().getFullYear()} Building Agent-Ready APIs. All rights reserved.
             </p>
